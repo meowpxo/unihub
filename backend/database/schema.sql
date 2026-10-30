@@ -179,6 +179,26 @@ CREATE TABLE IF NOT EXISTS password_resets (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+-- PUSH NOTIFICATIONS (lecturer uploads → phone) — see migrations/004
+CREATE TABLE IF NOT EXISTS push_tokens (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  user_id     INT          NOT NULL,
+  token       VARCHAR(255) NOT NULL UNIQUE,      -- ExponentPushToken[...]
+  platform    VARCHAR(20)  DEFAULT NULL,
+  created_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- Portal materials each user has already been told about (material_id 0 = baseline marker)
+CREATE TABLE IF NOT EXISTS material_notifications (
+  user_id      INT       NOT NULL,
+  material_id  INT       NOT NULL,
+  notified_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, material_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE INDEX idx_timetable_user_day ON timetable_slots (user_id, day_of_week);
 CREATE INDEX idx_gpa_courses_user   ON gpa_courses (user_id);
 CREATE INDEX idx_gpa_assess_course  ON gpa_assessments (gpa_course_id);

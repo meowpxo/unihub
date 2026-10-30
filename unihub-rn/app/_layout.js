@@ -7,6 +7,7 @@ import { View, ActivityIndicator, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../constants/Colors';
+import { onNotificationTap } from '../constants/notifications';
 
 // One brand colour for every tab keeps the bar calm and consistent.
 const TAB_ACTIVE   = Colors.accent;
@@ -54,6 +55,16 @@ export default function RootLayout() {
       if (!token) router.replace('/login');
     });
   }, []);
+
+  // Tapping a "new course material" notification opens that course's page.
+  useEffect(() => {
+    if (!authChecked) return;
+    return onNotificationTap(data => {
+      if (data.type === 'material' && data.course_code) {
+        router.push({ pathname: '/course', params: { code: data.course_code, name: data.course_name || '' } });
+      }
+    });
+  }, [authChecked]);
 
   if (!authChecked) {
     return (

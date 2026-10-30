@@ -225,6 +225,30 @@ app.get('/api/portal/grades', (req, res) => {
 
 const LECTURER_SESSIONS = new Map(); // token -> lecturer record (dev only; cleared on restart)
 
+// Tell the UniHub backend about a new material so it can push a notification to
+// enrolled students' phones. Fire-and-forget: a failure never blocks the upload,
+// and the app's catch-up check picks up anything missed.
+const UNIHUB_WEBHOOK_URL    = process.env.UNIHUB_WEBHOOK_URL || 'http://localhost:3001/api/notifications/portal-webhook';
+const PORTAL_WEBHOOK_SECRET = process.env.PORTAL_WEBHOOK_SECRET || 'unihub-dev-webhook';
+
+function notifyUniHub(m) {
+  const body = {
+    material: {
+      id: m.id, course_code: m.course_code, course_name: m.course_name,
+      kind: m.kind, title: m.title, section: m.section, lecturer_name: m.lecturer_name,
+    },
+    student_ids: store.studentsEnrolledIn(m.course_code),
+  };
+  fetch(UNIHUB_WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Webhook-Secret': PORTAL_WEBHOOK_SECRET },
+    body: JSON.stringify(body),
+  })
+    .then((r) => r.json().catch(() => ({})))
+    .then((d) => console.log(`[mock-portal] UniHub notified: ${d.sent ?? 0} device(s)${d.success === false ? ` (${d.message})` : ''}`))
+    .catch((e) => console.warn(`[mock-portal] could not reach UniHub at ${UNIHUB_WEBHOOK_URL}: ${e.message}`));
+}
+
 function sessionLecturer(req) {
   const token = bearer(req);
   return token ? LECTURER_SESSIONS.get(token) || null : null;
@@ -351,6 +375,7 @@ app.post('/api/lecturer/materials', (req, res) => {
       file: kind === 'link' ? null : req.file, url: link,
     });
     console.log(`[mock-portal] material posted: ${m.course_code} ${m.section} ${m.kind} by ${lecturer.staff_id}`);
+    notifyUniHub(m);
     res.status(201).json({ success: true, material: m });
   });
 });

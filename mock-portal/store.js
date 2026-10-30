@@ -113,6 +113,13 @@ function publicProfile(s) {
 
 function count() { return Object.keys(db.students).length; }
 
+// Student IDs of everyone enrolled in a course (used to notify them of new materials).
+function studentsEnrolledIn(code) {
+  return Object.values(db.students)
+    .filter((s) => (s.data?.courseCards || []).some((c) => c.code === code))
+    .map((s) => s.student_id);
+}
+
 load();
 
-module.exports = { authenticate, create, byUsername, publicProfile, count };
+module.exports = { authenticate, create, byUsername, publicProfile, count, studentsEnrolledIn };

@@ -49,6 +49,7 @@ export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [notifs, setNotifs]   = useState(true);
   const [clash, setClash]     = useState(true);
+  const [uploads, setUploads] = useState(true);
   const [gcal, setGcal]       = useState(null);
 
   const load = useCallback(async () => {
@@ -62,6 +63,7 @@ export default function ProfileScreen() {
       const prefs = await getNotificationPrefs();
       setNotifs(prefs.deadlines);
       setClash(prefs.clash);
+      setUploads(prefs.uploads);
 
       const [dashData, gpaData] = await Promise.all([
         apiFetch('/schedule/dashboard'),
@@ -166,6 +168,9 @@ export default function ProfileScreen() {
           <SettingItem icon="flash" iconColor={Colors.accent3} label="Clash Alerts"
             sub={notificationsSupported ? 'Warn when multiple deadlines clash' : NOTIF_UNAVAILABLE}
             hasToggle toggleVal={clash} onToggle={v => toggleNotifPref('clash', v, setClash)} />
+          <SettingItem icon="book" iconColor={Colors.accent} label="Course Updates"
+            sub={notificationsSupported ? 'When a lecturer posts new material' : NOTIF_UNAVAILABLE}
+            hasToggle toggleVal={uploads} onToggle={v => toggleNotifPref('uploads', v, setUploads)} />
         </View>
 
         {/* Account */}

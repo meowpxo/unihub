@@ -6,6 +6,11 @@
  * everything from the latest tasks + clashes, so call it whenever that data may
  * have changed.
  *
+ * Course updates (a lecturer posted new material) arrive as real push
+ * notifications: the phone registers an Expo push token with the backend, and
+ * the backend pushes when the portal reports an upload. As a fallback, each sync
+ * also asks the backend for uploads this phone hasn't been told about yet.
+ *
  * Expo Go on Android (SDK 53+) throws as soon as expo-notifications is imported,
  * so there the module is never loaded and everything below is a no-op. Use a
  * development build (npx expo run:android) to get notifications on Android.
@@ -23,9 +28,15 @@ export const notificationsSupported = Platform.OS !== 'web' && !isExpoGoAndroid;
 
 const Notifications = notificationsSupported ? require('expo-notifications') : null;
 
-const PREF_KEYS = { deadlines: 'unihub_notif_deadlines', clash: 'unihub_notif_clash' };
+const PREF_KEYS = {
+  deadlines: 'unihub_notif_deadlines',
+  clash:     'unihub_notif_clash',
+  uploads:   'unihub_notif_uploads',
+};
 const CLASH_ALERTED_KEY = 'unihub_clash_alerted';
+const PUSH_TOKEN_KEY = 'unihub_push_token';
 const CHANNEL_ID = 'reminders';
+const UPLOADS_CHANNEL_ID = 'course-updates';   // must match backend/src/utils/expoPush.js
 const MAX_SCHEDULED = 60;           // iOS keeps at most 64 pending notifications
 const LOOKAHEAD_DAYS = 30;
 
@@ -40,25 +51,31 @@ Notifications?.setNotificationHandler({
 
 // ── Preferences (Profile toggles) ────────────────────────────────────────────
 export async function getNotificationPrefs() {
-  const [d, c] = await Promise.all([
+  const [d, c, u] = await Promise.all([
     AsyncStorage.getItem(PREF_KEYS.deadlines),
     AsyncStorage.getItem(PREF_KEYS.clash),
+    AsyncStorage.getItem(PREF_KEYS.uploads),
   ]);
-  return { deadlines: d !== '0', clash: c !== '0' };   // both on by default
+  return { deadlines: d !== '0', clash: c !== '0', uploads: u !== '0' };   // all on by default
 }
 
 export async function setNotificationPref(name, enabled) {
   await AsyncStorage.setItem(PREF_KEYS[name], enabled ? '1' : '0');
   if (enabled) await ensurePermission();
+  if (name === 'uploads' && !enabled) await unregisterPushToken();
   return syncNotifications();
 }
 
-// ── Permission + Android channel ─────────────────────────────────────────────
+// ── Permission + Android channels ────────────────────────────────────────────
 async function ensurePermission() {
   if (!notificationsSupported) return false;
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
       name: 'Deadlines & clashes',
+      importance: Notifications.AndroidImportance.HIGH,
+    });
+    await Notifications.setNotificationChannelAsync(UPLOADS_CHANNEL_ID, {
+      name: 'Course updates',
       importance: Notifications.AndroidImportance.HIGH,
     });
   }
@@ -146,6 +163,83 @@ function triggerFor(date) {
   return { type: Notifications.SchedulableTriggerInputTypes.DATE, date, ...channel };
 }
 
+// ── Push registration (course updates) ───────────────────────────────────────
+let pushRegistered = false;   // once per app session; the backend upserts anyway
+
+async function registerPushToken() {
+  if (pushRegistered) return;
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+  if (!projectId) {
+    console.warn('Push: no EAS projectId in app.json, skipping push registration');
+    pushRegistered = true;
+    return;
+  }
+  try {
+    const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+    await apiFetch('/notifications/push-token', {
+      method: 'POST',
+      body: JSON.stringify({ token, platform: Platform.OS }),
+    });
+    await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
+    pushRegistered = true;
+  } catch (e) {
+    // Typically: Firebase (google-services.json) not set up in this build yet.
+    console.warn('Push registration failed:', e.message);
+    pushRegistered = true;   // don't retry on every screen load; next app start tries again
+  }
+}
+
+async function unregisterPushToken() {
+  const token = await AsyncStorage.getItem(PUSH_TOKEN_KEY);
+  pushRegistered = false;
+  lastUnseenCheck = 0;
+  if (!token) return;
+  try {
+    await apiFetch('/notifications/push-token', { method: 'DELETE', body: JSON.stringify({ token }) });
+  } catch (_) { /* logged out / offline: the backend drops dead tokens on its own */ }
+  await AsyncStorage.removeItem(PUSH_TOKEN_KEY);
+}
+
+// Fallback for missed pushes: show any uploads the backend says we haven't announced.
+// Throttled, since sync runs on every Home/Tasks visit and this checks every course.
+const UNSEEN_CHECK_MS = 2 * 60 * 1000;
+let lastUnseenCheck = 0;
+
+async function showUnseenMaterials() {
+  if (Date.now() - lastUnseenCheck < UNSEEN_CHECK_MS) return;
+  lastUnseenCheck = Date.now();
+  const { materials = [] } = await apiFetch('/notifications/unseen-materials', { timeoutMs: 20000 });
+  for (const m of materials.slice(0, 5)) {
+    await Notifications.scheduleNotificationAsync({
+      content: { title: m.title, body: m.body, data: m.data },
+      trigger: Platform.OS === 'android' ? { channelId: UPLOADS_CHANNEL_ID } : null,
+    });
+  }
+}
+
+// Call `onOpen(data)` when the user taps a notification — including the one that
+// launched the app from closed. Returns an unsubscribe function.
+const LAST_TAP_KEY = 'unihub_last_notification_tap';
+
+export function onNotificationTap(onOpen) {
+  if (!notificationsSupported) return () => {};
+
+  // Handle each tap once, even if Expo reports the launch tap again on a later start.
+  const handle = async (response) => {
+    const id = response.notification.request.identifier;
+    if (id && id === (await AsyncStorage.getItem(LAST_TAP_KEY))) return;
+    if (id) await AsyncStorage.setItem(LAST_TAP_KEY, id);
+    // Give the navigator a moment to mount when the tap launched the app.
+    setTimeout(() => onOpen(response.notification.request.content.data || {}), 300);
+  };
+
+  Notifications.getLastNotificationResponseAsync()
+    .then(r => { if (r) handle(r); })
+    .catch(() => {});
+  const sub = Notifications.addNotificationResponseReceivedListener(r => { handle(r); });
+  return () => sub.remove();
+}
+
 // ── Public: re-schedule everything ───────────────────────────────────────────
 let running = Promise.resolve();
 
@@ -161,8 +255,13 @@ async function doSync() {
 
   const token = await AsyncStorage.getItem('unihub_token');
   const prefs = await getNotificationPrefs();
-  if (!token || (!prefs.deadlines && !prefs.clash)) return;
+  if (!token || (!prefs.deadlines && !prefs.clash && !prefs.uploads)) return;
   if (!(await ensurePermission())) return;
+
+  if (prefs.uploads) {
+    await registerPushToken();
+    await showUnseenMaterials().catch(e => console.warn('Course update check failed:', e.message));
+  }
 
   const now = new Date();
   const horizon = at(now, -LOOKAHEAD_DAYS, 23);
@@ -187,8 +286,10 @@ async function doSync() {
   }
 }
 
+// On logout: stop this phone getting the old account's pushes, and clear schedules.
 export async function clearNotifications() {
   if (!notificationsSupported) return;
+  await unregisterPushToken();
   await Notifications.cancelAllScheduledNotificationsAsync();
   await AsyncStorage.removeItem(CLASH_ALERTED_KEY);
 }
