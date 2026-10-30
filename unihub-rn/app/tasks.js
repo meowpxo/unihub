@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, router } from 'expo-router';
 import {
   View, Text, ScrollView, StyleSheet,
   TouchableOpacity, Modal, TextInput,
@@ -20,7 +20,78 @@ const TYPE_COLORS   = { assignment: Colors.accent, lab: Colors.accent2, study: C
 const PRIORITIES    = ['High', 'Med', 'Low'];
 const TASK_TYPES    = ['assignment', 'lab', 'study', 'fyp', 'quiz', 'other'];
 
+// Courses from the student portal; tapping one opens its materials page.
+function CoursesList({ courses, pendingByCode, notConnected, error }) {
+  if (notConnected) {
+    return (
+      <View style={styles.emptyBox}>
+        <View style={[styles.emptyIconWrap, { backgroundColor: `${Colors.accent}18` }]}>
+          <Ionicons name="school" size={34} color={Colors.accent} />
+        </View>
+        <Text style={styles.emptyText}>Connect your student portal</Text>
+        <Text style={styles.emptyHint}>Your courses and lecturer uploads come from the portal.</Text>
+        <TouchableOpacity style={styles.connectBtn} onPress={() => router.push('/portal')} activeOpacity={0.8}>
+          <Text style={styles.connectBtnText}>Connect Portal</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+  if (error) {
+    return (
+      <View style={styles.emptyBox}>
+        <Text style={styles.emptyText}>Couldn't load your courses</Text>
+        <Text style={[styles.emptyHint, { textAlign: 'center', paddingHorizontal: 30 }]}>{error}</Text>
+      </View>
+    );
+  }
+  if (!courses.length) {
+    return (
+      <View style={styles.emptyBox}>
+        <Text style={styles.emptyText}>No courses found</Text>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.taskList}>
+      {courses.map(c => {
+        const pending = pendingByCode[c.code] || 0;
+        return (
+          <TouchableOpacity
+            key={c.code} style={styles.courseCard} activeOpacity={0.8}
+            onPress={() => router.push({ pathname: '/course', params: { code: c.code, name: c.name } })}
+          >
+            <View style={styles.courseIcon}>
+              <Ionicons name="book" size={20} color={Colors.accent} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.courseCode}>{c.code}</Text>
+              <Text style={styles.courseName} numberOfLines={2}>{c.name}</Text>
+              <Text style={styles.courseLecturer}>{c.lecturer}</Text>
+              <View style={styles.courseFooter}>
+                <View style={styles.progressTrack}>
+                  <View style={[styles.progressFill, { width: `${Math.min(100, c.progress || 0)}%` }]} />
+                </View>
+                <Text style={styles.courseProgress}>{c.progress ?? 0}%</Text>
+                {pending > 0 && (
+                  <View style={styles.pendingBadge}>
+                    <Text style={styles.pendingBadgeText}>{pending} due</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={Colors.muted} />
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 export default function TasksScreen() {
+  const [view, setView]             = useState('tasks');   // 'tasks' | 'courses'
+  const [courses, setCourses]       = useState([]);
+  const [pendingByCode, setPendingByCode] = useState({});
+  const [coursesState, setCoursesState]   = useState({ loading: false, notConnected: false, error: null });
   const [filter, setFilter]         = useState('All');
   const [tasks, setTasks]           = useState([]);
   const [loading, setLoading]       = useState(true);
@@ -56,13 +127,43 @@ export default function TasksScreen() {
     } catch (_) {}
   }, []);
 
-  useFocusEffect(useCallback(() => { load(); loadSyncStatus(); }, [load, loadSyncStatus]));
+  // Courses are read live from the portal each time, so lecturer uploads show up
+  // without a sync. Pending task counts come from the student's own tasks.
+  const loadCourses = useCallback(async () => {
+    setCoursesState(s => ({ ...s, loading: true, error: null }));
+    try {
+      const [courseData, taskData] = await Promise.all([
+        apiFetch('/portal-link/courses', { timeoutMs: 20000 }),
+        apiFetch('/tasks?done=0'),
+      ]);
+      const counts = {};
+      for (const t of taskData.tasks || []) {
+        if (t.course_code) counts[t.course_code] = (counts[t.course_code] || 0) + 1;
+      }
+      setCourses(courseData.courses || []);
+      setPendingByCode(counts);
+      setCoursesState({ loading: false, notConnected: false, error: null });
+    } catch (e) {
+      const notConnected = /not connected|reconnect|expired/i.test(e.message);
+      setCoursesState({ loading: false, notConnected, error: notConnected ? null : e.message });
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
 
-  const onRefresh = useCallback(() => { setRefreshing(true); load(); }, [load]);
+  useFocusEffect(useCallback(() => {
+    load(); loadSyncStatus();
+    if (view === 'courses') loadCourses();
+  }, [load, loadSyncStatus, loadCourses, view]));
+
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    if (view === 'courses') loadCourses(); else load();
+  }, [load, loadCourses, view]);
 
   async function handlePortalSync() {
     setSyncing(true);
-    if (await syncPortal()) { load(); loadSyncStatus(); }
+    if (await syncPortal()) { load(); loadSyncStatus(); if (view === 'courses') loadCourses(); }
     setSyncing(false);
   }
 
@@ -149,6 +250,25 @@ export default function TasksScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* Tasks / Courses switch */}
+        <View style={styles.segment}>
+          {[['tasks', 'Tasks', 'checkmark-done'], ['courses', 'Courses', 'book']].map(([key, label, icon]) => (
+            <TouchableOpacity
+              key={key} style={[styles.segmentBtn, view === key && styles.segmentBtnActive]}
+              onPress={() => setView(key)} activeOpacity={0.8}
+            >
+              <Ionicons name={icon} size={15} color={view === key ? 'white' : Colors.muted} />
+              <Text style={[styles.segmentText, view === key && styles.segmentTextActive]}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {view === 'courses' ? (
+          coursesState.loading && !courses.length
+            ? <ActivityIndicator color={Colors.accent} style={{ marginTop: 40 }} />
+            : <CoursesList courses={courses} pendingByCode={pendingByCode}
+                notConnected={coursesState.notConnected} error={coursesState.error} />
+        ) : (<>
         {/* Sync status bar */}
         {syncStatus?.last_sync && (
           <View style={styles.syncBar}>
@@ -234,12 +354,15 @@ export default function TasksScreen() {
             })}
           </View>
         )}
+        </>)}
       </ScrollView>
 
       {/* FAB */}
-      <TouchableOpacity style={styles.fab} onPress={() => setShowModal(true)} activeOpacity={0.85}>
-        <Ionicons name="add" size={28} color="white" />
-      </TouchableOpacity>
+      {view === 'tasks' && (
+        <TouchableOpacity style={styles.fab} onPress={() => setShowModal(true)} activeOpacity={0.85}>
+          <Ionicons name="add" size={28} color="white" />
+        </TouchableOpacity>
+      )}
 
       {/* Add Task Modal */}
       <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => setShowModal(false)}>
@@ -350,6 +473,40 @@ const styles = StyleSheet.create({
   filterChipActive: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   filterText:       { fontSize: 12, fontWeight: '500', color: Colors.muted },
   filterTextActive: { color: 'white' },
+
+  segment: {
+    flexDirection: 'row', marginHorizontal: 22, marginBottom: 14, padding: 4, gap: 4,
+    backgroundColor: Colors.surface2, borderRadius: 14,
+  },
+  segmentBtn: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 9, borderRadius: 11,
+  },
+  segmentBtnActive:  { backgroundColor: Colors.accent },
+  segmentText:       { fontSize: 13, fontWeight: '700', color: Colors.muted },
+  segmentTextActive: { color: 'white' },
+
+  courseCard: {
+    backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border,
+    borderRadius: 18, padding: 16, flexDirection: 'row', gap: 14, alignItems: 'center',
+  },
+  courseIcon: {
+    width: 42, height: 42, borderRadius: 13, backgroundColor: `${Colors.accent}18`,
+    alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start',
+  },
+  courseCode:     { fontSize: 11, fontWeight: '800', color: Colors.accent, letterSpacing: 0.5 },
+  courseName:     { fontSize: 15, fontWeight: '700', color: Colors.text, marginTop: 2 },
+  courseLecturer: { fontSize: 12, color: Colors.muted, marginTop: 2 },
+  courseFooter:   { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  progressTrack:  { flex: 1, height: 6, backgroundColor: Colors.surface2, borderRadius: 99, overflow: 'hidden' },
+  progressFill:   { height: '100%', backgroundColor: Colors.accent4, borderRadius: 99 },
+  courseProgress: { fontSize: 11, fontWeight: '700', color: Colors.muted },
+  pendingBadge:   { backgroundColor: `${Colors.warn}1f`, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2 },
+  pendingBadgeText: { fontSize: 10, fontWeight: '800', color: Colors.warn },
+
+  emptyIconWrap: { width: 72, height: 72, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  connectBtn:     { marginTop: 16, backgroundColor: Colors.accent, borderRadius: 12, paddingHorizontal: 20, paddingVertical: 11 },
+  connectBtnText: { color: 'white', fontSize: 14, fontWeight: '800' },
 
   emptyBox: { alignItems: 'center', paddingVertical: 60 },
   emptyIcon: { fontSize: 40, marginBottom: 12 },

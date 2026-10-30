@@ -51,9 +51,33 @@ async function portalGet(path, token) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.success) {
-    throw new Error(data.message || `Portal request failed: ${path}`);
+    const err = new Error(data.message || `Portal request failed: ${path}`);
+    err.status = res.status;
+    throw err;
   }
   return data;
+}
+
+// Download a lecturer-uploaded course file. Returns { buffer, contentType, disposition }.
+async function getMaterialFile(token, id) {
+  const path = `/api/portal/materials/${encodeURIComponent(id)}/file`;
+  const res = await portalFetch(path, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) {
+    const err = new Error('Portal session expired');
+    err.code = 'PORTAL_AUTH';
+    throw err;
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const err = new Error(data.message || 'File not found');
+    err.status = res.status;
+    throw err;
+  }
+  return {
+    buffer:      Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get('content-type') || 'application/octet-stream',
+    disposition: res.headers.get('content-disposition'),
+  };
 }
 
 module.exports = {
@@ -63,4 +87,7 @@ module.exports = {
   getTimetable:   (t) => portalGet('/api/portal/timetable', t),
   getGrades:      (t) => portalGet('/api/portal/grades', t),
   getAssignments: (t) => portalGet('/api/portal/assignments', t),
+  getCourses:     (t) => portalGet('/api/portal/courses', t),
+  getCourseMaterials: (t, code) => portalGet(`/api/portal/courses/${encodeURIComponent(code)}/materials`, t),
+  getMaterialFile,
 };

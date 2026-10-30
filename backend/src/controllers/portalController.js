@@ -14,8 +14,14 @@
  * backend/database/migrations/001_portal_link.sql.
  */
 
+const jwt    = require('jsonwebtoken');
 const db     = require('../config/db');
 const portal = require('../utils/portalClient');
+
+// Signed, short-lived links for opening course files in the phone's browser,
+// which can't send the app's Authorization header.
+const FILE_LINK_AUDIENCE = 'portal-file';
+const FILE_LINK_TTL      = '30m';
 
 // ── GET /status ───────────────────────────────────────────────────────────────
 async function status(req, res) {
@@ -217,4 +223,107 @@ async function sync(req, res) {
   }
 }
 
-module.exports = { status, connect, disconnect, sync };
+// Answer a live portal read that failed. Returns true if it handled the error.
+function sendPortalError(res, e) {
+  if (e.code === 'PORTAL_AUTH') {
+    res.status(401).json({
+      success: false, needsConnect: true,
+      message: 'Portal session expired — please reconnect your portal account',
+    });
+    return true;
+  }
+  if (e.status === 404) {
+    res.status(404).json({ success: false, message: e.message });
+    return true;
+  }
+  return false;
+}
+
+// ── GET /courses ──────────────────────────────────────────────────────────────
+// The student's enrolled courses, read live from the portal.
+async function courses(req, res) {
+  try {
+    const token = await getStoredToken(req.user.id);
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Portal not connected', needsConnect: true });
+    }
+    const data = await portal.getCourses(token);
+    return res.json({ success: true, courses: data.courses || [] });
+  } catch (err) {
+    if (sendPortalError(res, err)) return;
+    console.error('portal courses error:', err);
+    return res.status(502).json({ success: false, message: err.message || 'Could not load courses' });
+  }
+}
+
+// ── GET /courses/:code/materials ──────────────────────────────────────────────
+// Lecturer uploads for one course (General / Week 1–14), read live from the
+// portal, plus the course's name and lecturer for the page header. Uploaded
+// files get a signed `file_path` the app can open in the phone's browser.
+async function courseMaterials(req, res) {
+  try {
+    const token = await getStoredToken(req.user.id);
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Portal not connected', needsConnect: true });
+    }
+    const { code } = req.params;
+    const [data, courseList] = await Promise.all([
+      portal.getCourseMaterials(token, code),
+      portal.getCourses(token),
+    ]);
+    const card = (courseList.courses || []).find((c) => c.code === code);
+    const materials = (data.materials || []).map((m) => {
+      const item = {
+        id: m.id, section: m.section, kind: m.kind, title: m.title, notes: m.notes || '',
+        lecturer_name: m.lecturer_name, uploaded_at: m.uploaded_at,
+        url: m.url || null, original_name: m.original_name || null, size_bytes: m.size_bytes || null,
+      };
+      if (m.stored_name) {
+        const link = jwt.sign(
+          { uid: req.user.id, id: m.id },
+          process.env.JWT_SECRET,
+          { audience: FILE_LINK_AUDIENCE, expiresIn: FILE_LINK_TTL }
+        );
+        item.file_path = `/portal-link/files/${link}`;
+      }
+      return item;
+    });
+    return res.json({
+      success: true,
+      course: card ? { code: card.code, name: card.name, lecturer: card.lecturer } : { code },
+      materials,
+    });
+  } catch (err) {
+    if (sendPortalError(res, err)) return;
+    console.error('portal materials error:', err);
+    return res.status(502).json({ success: false, message: err.message || 'Could not load course materials' });
+  }
+}
+
+// ── GET /files/:link ──────────────────────────────────────────────────────────
+// Streams a course file from the portal. No app login header: the signed link
+// from courseMaterials() is the authorisation.
+async function materialFile(req, res) {
+  let claims;
+  try {
+    claims = jwt.verify(req.params.link, process.env.JWT_SECRET, { audience: FILE_LINK_AUDIENCE });
+  } catch (_) {
+    return res.status(403).type('text/plain').send('This link has expired. Go back to the course page in UniHub and open the file again.');
+  }
+  try {
+    const token = await getStoredToken(claims.uid);
+    if (!token) return res.status(403).type('text/plain').send('Your student portal is not connected.');
+    const file = await portal.getMaterialFile(token, claims.id);
+    res.set('Content-Type', file.contentType);
+    if (file.disposition) res.set('Content-Disposition', file.disposition);
+    return res.send(file.buffer);
+  } catch (err) {
+    if (err.code === 'PORTAL_AUTH') {
+      return res.status(403).type('text/plain').send('Your portal session expired. Reconnect your portal in UniHub and try again.');
+    }
+    console.error('portal file error:', err);
+    return res.status(err.status === 404 ? 404 : 502).type('text/plain').send(err.message || 'Could not open the file.');
+  }
+}
+
+module.exports = { status, connect, disconnect, sync, courses, courseMaterials, materialFile };

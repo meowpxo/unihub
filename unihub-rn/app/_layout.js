@@ -109,6 +109,7 @@ export default function RootLayout() {
         <Tabs.Screen name="google-calendar" options={{ href: null, tabBarStyle: { display: 'none' } }} />
         <Tabs.Screen name="edit-profile"    options={{ href: null, tabBarStyle: { display: 'none' } }} />
         <Tabs.Screen name="change-password" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+        <Tabs.Screen name="course"          options={{ href: null, tabBarStyle: { display: 'none' } }} />
       </Tabs>
     </SafeAreaProvider>
   );
