@@ -58,7 +58,8 @@ async function portalGet(path, token) {
   return data;
 }
 
-// Download a lecturer-uploaded course file. Returns { buffer, contentType, disposition }.
+// Download a lecturer-uploaded course file (e.g. the CLP) with the student's
+// session token. Returns { buffer, contentType, disposition }.
 async function getMaterialFile(token, id) {
   const path = `/api/portal/materials/${encodeURIComponent(id)}/file`;
   const res = await portalFetch(path, { headers: { Authorization: `Bearer ${token}` } });
@@ -69,13 +70,13 @@ async function getMaterialFile(token, id) {
   }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    const err = new Error(data.message || 'File not found');
+    const err = new Error(data.message || 'Could not download the file from the portal');
     err.status = res.status;
     throw err;
   }
   return {
     buffer:      Buffer.from(await res.arrayBuffer()),
-    contentType: res.headers.get('content-type') || 'application/octet-stream',
+    contentType: res.headers.get('content-type') || '',
     disposition: res.headers.get('content-disposition'),
   };
 }
@@ -90,4 +91,5 @@ module.exports = {
   getCourses:     (t) => portalGet('/api/portal/courses', t),
   getCourseMaterials: (t, code) => portalGet(`/api/portal/courses/${encodeURIComponent(code)}/materials`, t),
   getMaterialFile,
+  downloadMaterial: getMaterialFile,   // name used by the Exam Prep / CLP reader
 };
