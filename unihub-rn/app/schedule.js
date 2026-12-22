@@ -9,6 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../constants/Colors';
 import { apiFetch } from '../constants/api';
 import { Ionicons } from '@expo/vector-icons';
+import CalendarOverview from '../components/CalendarOverview';
 
 const SLOT_COLORS = [Colors.accent, Colors.accent2, Colors.teal ?? '#4ecdc4', Colors.warn, Colors.accent3, Colors.accent4];
 const SLOT_TYPES  = ['lecture', 'lab', 'tutorial', 'fyp', 'break', 'other'];
@@ -21,6 +22,7 @@ function fmt(timeStr) {
 
 export default function ScheduleScreen() {
   const today = new Date();
+  const [view, setView]           = useState('calendar');   // 'calendar' | 'timetable'
   const [activeDay, setActiveDay] = useState(2);
   const [slots, setSlots]         = useState([]);
   const [loading, setLoading]     = useState(true);
@@ -98,6 +100,18 @@ export default function ScheduleScreen() {
 
         <Text style={styles.title}>Schedule</Text>
 
+        {/* Calendar | Timetable */}
+        <View style={styles.tabs}>
+          {[{ key: 'calendar', label: 'Calendar', icon: 'calendar' }, { key: 'timetable', label: 'Timetable', icon: 'time' }].map(t => (
+            <TouchableOpacity key={t.key} style={[styles.tab, view === t.key && styles.tabActive]} onPress={() => setView(t.key)} activeOpacity={0.8}>
+              <Ionicons name={t.icon} size={16} color={view === t.key ? 'white' : Colors.muted} />
+              <Text style={[styles.tabText, view === t.key && styles.tabTextActive]}>{t.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {view === 'calendar' ? <CalendarOverview /> : (<>
+
         {/* Week Strip */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.weekStrip}>
           {days.map((d, i) => (
@@ -151,12 +165,15 @@ export default function ScheduleScreen() {
           )}
         </View>
 
+        </>)}
       </ScrollView>
 
       {/* FAB */}
-      <TouchableOpacity style={styles.fab} onPress={() => setShowModal(true)} activeOpacity={0.85}>
-        <Ionicons name="add" size={28} color="white" />
-      </TouchableOpacity>
+      {view === 'timetable' && (
+        <TouchableOpacity style={styles.fab} onPress={() => setShowModal(true)} activeOpacity={0.85}>
+          <Ionicons name="add" size={28} color="white" />
+        </TouchableOpacity>
+      )}
 
       {/* Add Slot Modal */}
       <Modal visible={showModal} animationType="slide" transparent onRequestClose={() => setShowModal(false)}>
@@ -240,6 +257,15 @@ export default function ScheduleScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
   title: { fontSize: 28, fontWeight: '800', color: Colors.text, padding: 22, paddingBottom: 16 },
+
+  tabs: {
+    flexDirection: 'row', backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border,
+    borderRadius: 14, padding: 4, marginHorizontal: 22, marginBottom: 14, gap: 4,
+  },
+  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: 10 },
+  tabActive: { backgroundColor: Colors.accent2 },
+  tabText: { fontSize: 14, fontWeight: '700', color: Colors.muted },
+  tabTextActive: { color: 'white' },
 
   weekStrip: { paddingHorizontal: 22, gap: 8, paddingBottom: 8 },
   dayChip: {
