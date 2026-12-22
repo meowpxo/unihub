@@ -111,6 +111,11 @@ function publicProfile(s) {
   };
 }
 
+function setPassword(student, password) {
+  student.passwordHash = hashPw(password);
+  save();
+}
+
 function count() { return Object.keys(db.students).length; }
 
 // Student IDs of everyone enrolled in a course (used to notify them of new materials).
@@ -122,4 +127,4 @@ function studentsEnrolledIn(code) {
 
 load();
 
-module.exports = { authenticate, create, byUsername, publicProfile, count, studentsEnrolledIn };
+module.exports = { authenticate, create, byUsername, publicProfile, count, hashPw, verifyPw, setPassword };

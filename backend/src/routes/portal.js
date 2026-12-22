@@ -13,6 +13,7 @@ router.get('/status',      portalCtrl.status);
 router.post('/connect',    portalCtrl.connect);
 router.post('/disconnect', portalCtrl.disconnect);
 router.post('/sync',       portalCtrl.sync);
+router.post('/sync-assignments', portalCtrl.syncAssignments);
 
 router.get('/courses',                 portalCtrl.courses);
 router.get('/courses/:code/materials', portalCtrl.courseMaterials);

@@ -17,6 +17,7 @@ const portalRoutes   = require('./routes/portal');
 const aiRoutes       = require('./routes/ai');
 const googleRoutes   = require('./routes/google');
 const notificationsRoutes = require('./routes/notifications');
+const publicPages    = require('./routes/publicPages');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -70,6 +71,7 @@ app.use('/api/portal-link', portalRoutes);
 app.use('/api/ai',          aiRoutes);
 app.use('/api/google',      googleRoutes);
 app.use('/api/notifications', notificationsRoutes);
+app.use('/',                publicPages);
 
 // ── 404 handler ───────────────────────────────────────────────────
 app.use((_req, res) => {

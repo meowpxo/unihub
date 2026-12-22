@@ -1,17 +1,21 @@
-import { useState, useCallback } from 'react';
-import { useFocusEffect, router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet,
-  TouchableOpacity, Modal, TextInput,
   ActivityIndicator, Alert, KeyboardAvoidingView,
+  Modal,
   Platform, RefreshControl,
+  ScrollView, StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../constants/Colors';
 import { apiFetch } from '../constants/api';
 import { syncNotifications } from '../constants/notifications';
-import { syncPortal } from '../constants/portalSync';
-import { Ionicons } from '@expo/vector-icons';
+import { syncPortal, useNewAssignments } from '../constants/portalSync';
 
 const FILTERS       = ['All', 'assignment', 'lab', 'study', 'fyp', 'quiz', 'other'];
 const FILTER_LABELS = { All: 'All', assignment: 'Assignment', lab: 'Lab', study: 'Study', fyp: 'FYP', quiz: 'Quiz', other: 'Other' };
@@ -150,11 +154,12 @@ export default function TasksScreen() {
       setRefreshing(false);
     }
   }, []);
-
   useFocusEffect(useCallback(() => {
     load(); loadSyncStatus();
     if (view === 'courses') loadCourses();
   }, [load, loadSyncStatus, loadCourses, view]));
+  useNewAssignments(useCallback(() => { load(); loadSyncStatus(); }, [load, loadSyncStatus]));
+
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -348,6 +353,9 @@ export default function TasksScreen() {
                         {t.priority}
                       </Text>
                     </View>
+                    {t.notes && t.moodle_id?.startsWith('portal_L') ? (
+                      <Text style={styles.taskNotes} numberOfLines={4}>{t.notes}</Text>
+                    ) : null}
                   </View>
                 </TouchableOpacity>
               );
@@ -541,6 +549,7 @@ const styles = StyleSheet.create({
   courseTag:     { paddingVertical: 3, paddingHorizontal: 8, borderRadius: 99 },
   courseTagText: { fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
   taskDue:       { fontSize: 11, color: Colors.muted },
+  taskNotes:     { fontSize: 12, color: Colors.muted, lineHeight: 17, marginTop: 6 },
   taskPri:       { fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.6, marginLeft: 'auto' },
 
   fab: {
