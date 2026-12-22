@@ -21,6 +21,10 @@ const notificationsRoutes = require('./routes/notifications');
 const app  = express();
 const PORT = process.env.PORT || 3000;
 
+// Behind a local tunnel (cloudflared/ngrok) every request arrives from 127.0.0.1;
+// trust X-Forwarded-For only from loopback so rate limits apply per real client.
+app.set('trust proxy', 'loopback');
+
 // ── Security ──────────────────────────────────────────────────────
 app.use(helmet());
 app.use(cors({

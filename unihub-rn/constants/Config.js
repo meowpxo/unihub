@@ -13,6 +13,11 @@ if (Platform.OS === 'android' && (devHost === '127.0.0.1' || devHost === 'localh
 }
 
 // Used only if Expo can't tell us its host (e.g. a standalone build).
-const FALLBACK_HOST = '192.168.2.252';
+const FALLBACK_HOST = '10.115.162.100';
 
-export const API_BASE_URL = 'https://weddings-pack-wondering-nominations.trycloudflare.com/api';
+// Port the backend listens on (PORT in backend/.env).
+const BACKEND_PORT = 3001;
+
+// For a shared/remote demo, replace with the Cloudflare tunnel address, e.g.
+// 'https://<name>.trycloudflare.com/api'
+export const API_BASE_URL = `http://${devHost || FALLBACK_HOST}:${BACKEND_PORT}/api`;

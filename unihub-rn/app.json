@@ -27,6 +27,12 @@
       "expo-web-browser",
       "expo-notifications"
     ],
-    "scheme": "unihub"
+    "scheme": "unihub",
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "7cf0de99-cdf5-46c9-946a-809a683a8f41"
+      }
+    }
   }
 }
