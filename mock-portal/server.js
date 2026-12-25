@@ -23,6 +23,7 @@ const multer = require('multer');
 const { STUDENT, CATALOG, courseOverview, moodleAssignments } = require('./data');
 const store = require('./store');
 const lecturers = require('./lecturers');
+const submissions = require('./submissions');
 const mailer = require('./mailer');
 
 // Session tokens issued at login, kept in sessions.json so a portal restart doesn't
@@ -282,11 +283,14 @@ app.get('/api/portal/timetable', (req, res) => {
   });
 });
 
-// Assignments → flattened list for the portal UI (frontend convenience).
-app.get('/api/portal/assignments', (req, res) => {
-  const student = sessionStudent(req);
-  if (!student) return res.status(401).json({ success: false, message: 'Not logged in' });
-  // The student's own activities, plus anything lecturers posted for their courses.
+// The deadline of an assignment as a Date (portal local time; 23:59 if no time given).
+function dueAt(a) {
+  return new Date(`${a.due_date}T${a.due_time || '23:59'}:00`);
+}
+
+// A student's assignments: their own activities, plus anything lecturers posted for
+// their courses. Each carries the student's submission (or null).
+function studentAssignments(student) {
   const posted = lecturers.assignmentsForCourses(student.data.courseCards.map(c => c.code)).map(m => ({
     id: `L${m.id}`,
     title: m.title,
@@ -299,8 +303,21 @@ app.get('/api/portal/assignments', (req, res) => {
     material_id: m.id,
     file_name: m.original_name,
   }));
-  const assignments = [...student.data.assignments, ...posted].sort((x, y) => x.due_date.localeCompare(y.due_date));
-  res.json({ success: true, assignments });
+  const now = new Date();
+  return [...student.data.assignments, ...posted]
+    .sort((x, y) => x.due_date.localeCompare(y.due_date))
+    .map(a => ({
+      ...a,
+      submission: submissions.publicView(submissions.find(student.student_id, a.id)),
+      can_change: now <= dueAt(a),   // submissions can be replaced or removed until the deadline
+    }));
+}
+
+// Assignments → flattened list for the portal UI (frontend convenience).
+app.get('/api/portal/assignments', (req, res) => {
+  const student = sessionStudent(req);
+  if (!student) return res.status(401).json({ success: false, message: 'Not logged in' });
+  res.json({ success: true, assignments: studentAssignments(student) });
 });
 
 // Grades → maps to gpa_courses + gpa_assessments, with a computed percentage.
@@ -462,7 +479,10 @@ app.post('/api/lecturer/logout', (req, res) => {
 app.get('/api/lecturer/materials', (req, res) => {
   const lecturer = sessionLecturer(req);
   if (!lecturer) return res.status(401).json({ success: false, message: 'Not logged in' });
-  res.json({ success: true, materials: lecturers.materialsByLecturer(lecturer.staff_id) });
+  const materials = lecturers.materialsByLecturer(lecturer.staff_id).map(m => (
+    m.kind === 'assignment' ? { ...m, submission_count: submissions.countForMaterial(m.id) } : m
+  ));
+  res.json({ success: true, materials });
 });
 
 // POST /api/lecturer/materials  multipart:
@@ -562,6 +582,101 @@ app.get('/api/portal/materials/:id/file', (req, res) => {
     return res.status(404).json({ success: false, message: 'File not found' });
   }
   sendMaterialFile(res, m);
+});
+
+// ── Assignment submissions ────────────────────────────────────────────────────
+// Students upload one file per assignment. Until the deadline they can replace or
+// remove it; after the deadline it is locked. A first submission after the
+// deadline is still accepted but marked late (like Moodle's default).
+const submissionUpload = multer({
+  storage: multer.diskStorage({
+    destination: submissions.UPLOAD_DIR,
+    filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${fileExt(file.originalname)}`),
+  }),
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = !!fileExt(file.originalname);
+    cb(ok ? null : Object.assign(new Error(`Only ${ALLOWED_LABEL} files can be submitted`), { code: 'BAD_TYPE' }), ok);
+  },
+}).single('file');
+
+const studentAssignment = (student, id) => studentAssignments(student).find(a => String(a.id) === String(id)) || null;
+
+function sendSubmissionFile(res, s) {
+  const ext = fileExt(s.stored_name) || '.pdf';
+  res.type(FILE_TYPES[ext]).sendFile(submissions.filePath(s), {
+    headers: { 'Content-Disposition': `${ext === '.pdf' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(s.original_name)}` },
+  });
+}
+
+// POST /api/portal/assignments/:id/submission  multipart: file
+app.post('/api/portal/assignments/:id/submission', (req, res) => {
+  const student = sessionStudent(req);
+  if (!student) return res.status(401).json({ success: false, message: 'Not logged in' });
+
+  submissionUpload(req, res, (err) => {
+    if (err) {
+      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large (max 20 MB)' : err.message;
+      return res.status(400).json({ success: false, message });
+    }
+    const discard = () => { if (req.file) try { fs.unlinkSync(req.file.path); } catch {} };
+    const a = studentAssignment(student, req.params.id);
+    if (!a) { discard(); return res.status(404).json({ success: false, message: 'Assignment not found' }); }
+    if (!req.file) return res.status(400).json({ success: false, message: `Choose a ${ALLOWED_LABEL} file to submit` });
+    if (a.submission && !a.can_change) {
+      discard();
+      return res.status(409).json({ success: false, message: 'The deadline has passed, so this submission can no longer be changed' });
+    }
+    const s = submissions.submit({ student, assignment: a, file: req.file, late: new Date() > dueAt(a) });
+    console.log(`[mock-portal] submission: ${student.student_id} -> ${a.id} (${a.course_code})${s.late ? ' LATE' : ''}`);
+    res.status(201).json({ success: true, submission: submissions.publicView(s) });
+  });
+});
+
+// DELETE /api/portal/assignments/:id/submission — remove before the deadline
+app.delete('/api/portal/assignments/:id/submission', (req, res) => {
+  const student = sessionStudent(req);
+  if (!student) return res.status(401).json({ success: false, message: 'Not logged in' });
+  const a = studentAssignment(student, req.params.id);
+  if (!a || !a.submission) return res.status(404).json({ success: false, message: 'No submission to remove' });
+  if (!a.can_change) return res.status(409).json({ success: false, message: 'The deadline has passed, so this submission can no longer be removed' });
+  submissions.remove(student.student_id, a.id);
+  console.log(`[mock-portal] submission removed: ${student.student_id} -> ${a.id}`);
+  res.json({ success: true });
+});
+
+// The student's own submitted file
+app.get('/api/portal/assignments/:id/submission/file', (req, res) => {
+  const student = sessionStudent(req);
+  if (!student) return res.status(401).json({ success: false, message: 'Not logged in' });
+  const s = submissions.find(student.student_id, req.params.id);
+  if (!s) return res.status(404).json({ success: false, message: 'File not found' });
+  sendSubmissionFile(res, s);
+});
+
+// Lecturer: who submitted an assignment they posted
+app.get('/api/lecturer/materials/:id/submissions', (req, res) => {
+  const lecturer = sessionLecturer(req);
+  if (!lecturer) return res.status(401).json({ success: false, message: 'Not logged in' });
+  const m = lecturers.materialById(req.params.id);
+  if (!m || m.lecturer_id !== lecturer.staff_id || m.kind !== 'assignment') {
+    return res.status(404).json({ success: false, message: 'Assignment not found' });
+  }
+  res.json({
+    success: true,
+    enrolled: store.studentsEnrolledIn(m.course_code).length,
+    submissions: submissions.forMaterial(m.id).map(submissions.publicView),
+  });
+});
+
+// Lecturer: download one submitted file (own assignments only)
+app.get('/api/lecturer/submissions/:id/file', (req, res) => {
+  const lecturer = sessionLecturer(req);
+  if (!lecturer) return res.status(401).json({ success: false, message: 'Not logged in' });
+  const s = submissions.byId(req.params.id);
+  const m = s && lecturers.materialById(s.material_id);
+  if (!s || !m || m.lecturer_id !== lecturer.staff_id) return res.status(404).json({ success: false, message: 'File not found' });
+  sendSubmissionFile(res, s);
 });
 
 // ── Health + index ────────────────────────────────────────────────────────────

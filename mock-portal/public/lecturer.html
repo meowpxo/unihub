@@ -116,6 +116,11 @@
   .kind.tutorial{background:#efe9ff;color:#5b3fa8}
   .kind.link{background:#e3f7ee;color:#127a52}
   .kind.assignment{background:#ffe4e4;color:#b42318}
+  .item .subs{margin-top:10px;border-top:1px dashed #f3dc9c;padding-top:8px}
+  .item .subs .sh2{font-size:12px;font-weight:700;color:var(--brand);margin-bottom:6px}
+  .item .subrow{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid #f6ecd0}
+  .item .subrow .bd{flex:1;min-width:0;font-size:13px}
+  .item .late{background:#fde2e1;color:#b42318;font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:6px}
   .item .due{color:#b42318;font-size:12.5px;font-weight:700;margin-top:3px}
   .empty{text-align:center;color:var(--muted);padding:30px 10px;font-size:14px}
 
@@ -392,8 +397,10 @@
         ${m.due_date ? `<div class="due">Due ${esc(fmtDue(m))}</div>` : ''}
         <div class="mt">${meta} · added ${fmtDate(m.uploaded_at)}</div>
         ${m.notes ? `<div class="nt">${esc(m.notes)}</div>` : ''}
+        ${withActions && m.kind === 'assignment' ? `<div class="subs hidden" id="subs-${m.id}"></div>` : ''}
       </div>
       ${withActions ? `<div class="acts">
+        ${m.kind === 'assignment' ? `<button type="button" class="btn ghost sm" data-subs="${m.id}">Submissions (${m.submission_count || 0})</button>` : ''}
         ${hasFile || isLink ? `<button type="button" class="btn ghost sm" data-open="${m.id}">${openLabel}</button>` : ''}
         <button type="button" class="btn ghost sm" data-rename="${m.id}">Rename</button>
         <button type="button" class="btn danger sm" data-del="${m.id}">Delete</button>
@@ -423,6 +430,10 @@
     const open   = e.target.closest('[data-open]');
     const rename = e.target.closest('[data-rename]');
     const del    = e.target.closest('[data-del]');
+    const subs   = e.target.closest('[data-subs]');
+    const subFile = e.target.closest('[data-subfile]');
+    if (subs) await toggleSubmissions(Number(subs.dataset.subs));
+    if (subFile) await downloadSubmission(Number(subFile.dataset.subfile), subFile.dataset.name);
     if (open) {
       const m = materials.find(x => x.id === Number(open.dataset.open));
       if (m) await openMaterial(m);
@@ -444,6 +455,41 @@
       catch (err) { alert(err.message); }
     }
   });
+
+  // Who has submitted an assignment, shown under it on the course page.
+  async function toggleSubmissions(id) {
+    const box = $('subs-' + id);
+    if (!box) return;
+    if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
+    box.innerHTML = '<div class="mt">Loading submissions…</div>';
+    box.classList.remove('hidden');
+    try {
+      const data = await api(`/api/lecturer/materials/${id}/submissions`);
+      const rows = data.submissions.map(s => `<div class="subrow">
+          <div class="bd">
+            <div><b>${esc(s.student_name)}</b> <span class="mt">(${esc(s.student_id)})</span>${s.late ? ' <span class="late">LATE</span>' : ''}</div>
+            <div class="mt">${esc(s.file_name)} · ${fmtSize(s.size_bytes)} · submitted ${fmtDate(s.submitted_at)}</div>
+          </div>
+          <button type="button" class="btn ghost sm" data-subfile="${s.id}" data-name="${esc(s.file_name)}">Download</button>
+        </div>`).join('');
+      box.innerHTML = `<div class="sh2">${data.submissions.length} of ${data.enrolled} enrolled student${data.enrolled === 1 ? '' : 's'} submitted</div>`
+        + (rows || '<div class="mt">No submissions yet.</div>');
+    } catch (err) {
+      box.innerHTML = `<div class="mt">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function downloadSubmission(id, name) {
+    try {
+      const res = await fetch(`/api/lecturer/submissions/${id}/file`, { headers: { Authorization: 'Bearer ' + token } });
+      if (!res.ok) throw new Error('Could not download the file');
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = name || 'submission';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) { alert(err.message); }
+  }
 
   // Links open directly; files need the login token, so fetch them as a blob.
   // PDFs open in a new tab, other files download with their original name.

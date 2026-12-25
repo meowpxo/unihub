@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../constants/Colors';
 import { apiFetch } from '../constants/api';
 import { API_BASE_URL } from '../constants/Config';
+import AssignmentSheet, { assignmentStatus, portalAssignmentId } from '../components/AssignmentSheet';
 
 // Material kinds posted by lecturers on the portal (mock-portal/lecturers.js KINDS).
 const KIND_ICON = {
@@ -44,16 +45,20 @@ export default function CourseScreen() {
   const [loading, setLoading]       = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError]           = useState(null);
+  const [subs, setSubs]             = useState(null);   // { [assignmentId]: { submission, can_change, ... } }
+  const [openTaskId, setOpenTaskId] = useState(null);
 
   const load = useCallback(async () => {
     if (!code) return;
     setError(null);
     try {
-      const [mat, taskData] = await Promise.all([
+      const [mat, taskData, subData] = await Promise.all([
         apiFetch(`/portal-link/courses/${encodeURIComponent(code)}/materials`, { timeoutMs: 20000 }),
         apiFetch('/tasks'),
+        apiFetch('/portal-link/submissions', { timeoutMs: 20000 }).catch(() => null),   // never block the page
       ]);
       setData(mat);
+      setSubs(subData?.submissions || null);
       setTasks((taskData.tasks || []).filter(t => t.course_code === code));
     } catch (e) {
       setError(e.message);
@@ -150,23 +155,31 @@ export default function CourseScreen() {
 
             {/* This course's tasks */}
             <Text style={styles.sectionTitle}>Assignments</Text>
-            {tasks.length ? tasks.map(t => (
-              <View key={t.id} style={styles.taskRow}>
-                <Ionicons
-                  name={t.is_done ? 'checkmark-circle' : 'ellipse-outline'} size={18}
-                  color={t.is_done ? Colors.accent4 : Colors.muted}
-                />
-                <Text style={[styles.taskTitle, t.is_done && styles.taskDone]} numberOfLines={2}>{t.title}</Text>
-                {t.due_date && (
-                  <Text style={styles.taskDue}>
-                    {new Date(t.due_date).toLocaleDateString('en', { month: 'short', day: 'numeric' })}
-                  </Text>
-                )}
-              </View>
-            )) : <Text style={styles.empty}>No assignments for this course.</Text>}
+            {tasks.length ? tasks.map(t => {
+              const st = assignmentStatus(t, subs?.[portalAssignmentId(t)]);
+              const finished = st.icon === 'checkmark-circle';
+              return (
+                <TouchableOpacity key={t.id} style={styles.taskRow} onPress={() => setOpenTaskId(t.id)} activeOpacity={0.8}>
+                  <Ionicons name={st.icon} size={18} color={st.color} />
+                  <Text style={[styles.taskTitle, finished && styles.taskDone]} numberOfLines={2}>{t.title}</Text>
+                  <Text style={[styles.taskDue, { color: st.color }]}>{st.label}</Text>
+                  <Ionicons name="chevron-forward" size={14} color={Colors.muted} />
+                </TouchableOpacity>
+              );
+            }) : <Text style={styles.empty}>No assignments for this course.</Text>}
           </>
         )}
       </ScrollView>
+
+      {openTaskId !== null && (
+        <AssignmentSheet
+          task={tasks.find(t => t.id === openTaskId)}
+          info={subs?.[portalAssignmentId(tasks.find(t => t.id === openTaskId))]}
+          portalConnected={!!subs}
+          onClose={() => setOpenTaskId(null)}
+          onChanged={load}
+        />
+      )}
     </SafeAreaView>
   );
 }

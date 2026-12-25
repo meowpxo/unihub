@@ -81,8 +81,56 @@ async function getMaterialFile(token, id) {
   };
 }
 
+// POST/DELETE to a portal endpoint with the student's token; same error handling as portalGet.
+async function portalSend(path, token, { method = 'POST', body } = {}) {
+  const res = await portalFetch(path, { method, body, headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) {
+    const err = new Error('Portal session expired');
+    err.code = 'PORTAL_AUTH';
+    throw err;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    const err = new Error(data.message || `Portal request failed: ${path}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// Submit a file for an assignment. file = { buffer, originalname, mimetype } (from multer).
+function submitAssignment(token, id, file) {
+  const form = new FormData();
+  form.append('file', new Blob([file.buffer], { type: file.mimetype || 'application/octet-stream' }), file.originalname);
+  return portalSend(`/api/portal/assignments/${encodeURIComponent(id)}/submission`, token, { body: form });
+}
+
+function removeSubmission(token, id) {
+  return portalSend(`/api/portal/assignments/${encodeURIComponent(id)}/submission`, token, { method: 'DELETE' });
+}
+
+// The student's own submitted file. Returns { buffer, contentType, disposition }.
+async function getSubmissionFile(token, id) {
+  const res = await portalFetch(`/api/portal/assignments/${encodeURIComponent(id)}/submission/file`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) throw Object.assign(new Error('Portal session expired'), { code: 'PORTAL_AUTH' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(data.message || 'Could not download your submission'), { status: res.status });
+  }
+  return {
+    buffer:      Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get('content-type') || '',
+    disposition: res.headers.get('content-disposition'),
+  };
+}
+
 module.exports = {
   PORTAL_URL,
+  submitAssignment,
+  removeSubmission,
+  getSubmissionFile,
   portalLogin,
   getProfile:     (t) => portalGet('/api/portal/profile', t),
   getTimetable:   (t) => portalGet('/api/portal/timetable', t),

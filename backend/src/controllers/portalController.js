@@ -131,21 +131,25 @@ async function writeAssignments(userId, portalTasks) {
       'SELECT id FROM tasks WHERE user_id = ? AND moodle_id = ?',
       [userId, moodleId]
     );
+    // Submitted on the portal → the task is done (it is never un-ticked here, so a
+    // student's own tick on an unsubmitted task is kept).
+    const submitted = a.submission ? 1 : 0;
     if (existing.length === 0) {
       await db.query(
         `INSERT INTO tasks
            (user_id, title, course, course_code, task_type, priority,
-            due_date, notes, source, moodle_id, moodle_synced_at)
-         VALUES (?, ?, ?, ?, 'assignment', 'Med', ?, ?, 'moodle', ?, NOW())`,
-        [userId, a.title, a.course, a.course_code, a.due_date, notes, moodleId]
+            due_date, notes, source, moodle_id, moodle_synced_at, is_done)
+         VALUES (?, ?, ?, ?, 'assignment', 'Med', ?, ?, 'moodle', ?, NOW(), ?)`,
+        [userId, a.title, a.course, a.course_code, a.due_date, notes, moodleId, submitted]
       );
       added.push({ title: a.title, course_code: a.course_code, due_date: a.due_date, due_time: a.due_time || null });
     } else {
       await db.query(
         `UPDATE tasks
-           SET title=?, course=?, course_code=?, due_date=?, notes=?, moodle_synced_at=NOW()
+           SET title=?, course=?, course_code=?, due_date=?, notes=?, moodle_synced_at=NOW(),
+               is_done = GREATEST(is_done, ?)
          WHERE user_id=? AND moodle_id=?`,
-        [a.title, a.course, a.course_code, a.due_date, notes, userId, moodleId]
+        [a.title, a.course, a.course_code, a.due_date, notes, submitted, userId, moodleId]
       );
     }
   }
@@ -388,5 +392,108 @@ async function materialFile(req, res) {
   }
 }
 
-module.exports = { status, connect, disconnect, sync, courses, courseMaterials, materialFile, syncAssignments };
+// ── Assignment submissions ────────────────────────────────────────────────────
+// The file goes to the portal (the portal is where the lecturer sees it); UniHub
+// just forwards it and ticks the matching task off.
+const SUBMISSION_LINK_AUDIENCE = 'portal-submission';
+
+const setTaskDone = (userId, assignmentId, done) => db.query(
+  'UPDATE tasks SET is_done = ? WHERE user_id = ? AND moodle_id = ?',
+  [done ? 1 : 0, userId, `portal_${assignmentId}`]
+);
+
+function submissionView(userId, assignmentId, s) {
+  if (!s) return null;
+  const link = jwt.sign({ uid: userId, aid: String(assignmentId) }, process.env.JWT_SECRET,
+    { audience: SUBMISSION_LINK_AUDIENCE, expiresIn: FILE_LINK_TTL });
+  return { ...s, file_path: `/portal-link/submission-files/${link}` };
+}
+
+// GET /submissions → { submissions: { [assignmentId]: { submission, can_change, due_date, due_time } } }
+async function listSubmissions(req, res) {
+  try {
+    const token = await getStoredToken(req.user.id);
+    if (!token) return res.status(400).json({ success: false, message: 'Portal not connected', needsConnect: true });
+    const data = await portal.getAssignments(token);
+    const out = {};
+    for (const a of data.assignments || []) {
+      out[a.id] = {
+        submission: submissionView(req.user.id, a.id, a.submission),
+        can_change: !!a.can_change,
+        due_date: a.due_date, due_time: a.due_time || null,
+        description: a.description || '', lecturer: a.lecturer || null,
+      };
+    }
+    return res.json({ success: true, submissions: out });
+  } catch (err) {
+    if (sendPortalError(res, err)) return;
+    console.error('portal submissions error:', err);
+    return res.status(502).json({ success: false, message: err.message || 'Could not load submissions' });
+  }
+}
+
+// POST /assignments/:id/submission  multipart: file
+async function submit(req, res) {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, message: 'Choose a file to submit' });
+    const token = await getStoredToken(req.user.id);
+    if (!token) return res.status(400).json({ success: false, message: 'Portal not connected', needsConnect: true });
+    const data = await portal.submitAssignment(token, req.params.id, req.file);
+    await setTaskDone(req.user.id, req.params.id, true);
+    return res.status(201).json({
+      success: true,
+      message: data.submission?.late ? 'Submitted (late)' : 'Submitted',
+      submission: submissionView(req.user.id, req.params.id, data.submission),
+    });
+  } catch (err) {
+    if (sendPortalError(res, err)) return;
+    const status = [400, 404, 409].includes(err.status) ? err.status : 502;
+    if (status === 502) console.error('portal submit error:', err);
+    return res.status(status).json({ success: false, message: err.message || 'Could not submit' });
+  }
+}
+
+// DELETE /assignments/:id/submission — only before the deadline (the portal checks)
+async function unsubmit(req, res) {
+  try {
+    const token = await getStoredToken(req.user.id);
+    if (!token) return res.status(400).json({ success: false, message: 'Portal not connected', needsConnect: true });
+    await portal.removeSubmission(token, req.params.id);
+    await setTaskDone(req.user.id, req.params.id, false);
+    return res.json({ success: true, message: 'Submission removed' });
+  } catch (err) {
+    if (sendPortalError(res, err)) return;
+    const status = [400, 404, 409].includes(err.status) ? err.status : 502;
+    if (status === 502) console.error('portal unsubmit error:', err);
+    return res.status(status).json({ success: false, message: err.message || 'Could not remove the submission' });
+  }
+}
+
+// GET /submission-files/:link — the student's own file, opened in the phone's browser
+async function submissionFile(req, res) {
+  let claims;
+  try {
+    claims = jwt.verify(req.params.link, process.env.JWT_SECRET, { audience: SUBMISSION_LINK_AUDIENCE });
+  } catch (_) {
+    return res.status(403).type('text/plain').send('This link has expired. Go back to UniHub and open your submission again.');
+  }
+  try {
+    const token = await getStoredToken(claims.uid);
+    if (!token) return res.status(403).type('text/plain').send('Your student portal is not connected.');
+    const file = await portal.getSubmissionFile(token, claims.aid);
+    res.set('Content-Type', file.contentType);
+    if (file.disposition) res.set('Content-Disposition', file.disposition);
+    return res.send(file.buffer);
+  } catch (err) {
+    if (err.code === 'PORTAL_AUTH') {
+      return res.status(403).type('text/plain').send('Your portal session expired. Reconnect your portal in UniHub and try again.');
+    }
+    return res.status(err.status === 404 ? 404 : 502).type('text/plain').send(err.message || 'Could not open the file.');
+  }
+}
+
+module.exports = {
+  status, connect, disconnect, sync, courses, courseMaterials, materialFile, syncAssignments,
+  listSubmissions, submit, unsubmit, submissionFile,
+};
 
