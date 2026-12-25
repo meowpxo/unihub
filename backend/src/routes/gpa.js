@@ -5,6 +5,7 @@ const authMw  = require('../middleware/auth');
 router.use(authMw);
 
 router.get('/summary',                          gpaCtrl.getSummary);
+router.get('/prediction',                       gpaCtrl.getPrediction);
 router.post('/courses',                         gpaCtrl.addCourse);
 router.put('/courses/:id',                      gpaCtrl.updateCourse);
 router.delete('/courses/:id',                   gpaCtrl.deleteCourse);

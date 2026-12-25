@@ -118,6 +118,26 @@ function setPassword(student, password) {
 
 function count() { return Object.keys(db.students).length; }
 
+// "Semester 5, 2025/2026" -> "Semester 6, 2025/2026"; odd semesters start a new academic year.
+function nextSemesterLabel(label) {
+  const m = /Semester\s+(\d+),\s*(\d{4})\/(\d{4})/i.exec(label || '');
+  if (!m) return 'Semester 2, 2025/2026';
+  const n = parseInt(m[1], 10) + 1;
+  const [y1, y2] = n % 2 === 1 ? [+m[2] + 1, +m[3] + 1] : [+m[2], +m[3]];
+  return `Semester ${n}, ${y1}/${y2}`;
+}
+
+// TESTING ONLY: move a student on to the next semester with a fresh set of courses,
+// grades, timetable and activities.
+function startNextSemester(studentId) {
+  const s = byUsername(studentId);
+  if (!s) return null;
+  s.semester = nextSemesterLabel(s.semester);
+  s.data = generateStudentData();
+  save();
+  return s;
+}
+
 // Student IDs of everyone enrolled in a course (used to notify them of new materials).
 function studentsEnrolledIn(code) {
   return Object.values(db.students)
@@ -127,4 +147,4 @@ function studentsEnrolledIn(code) {
 
 load();
 
-module.exports = { authenticate, create, byUsername, publicProfile, count, hashPw, verifyPw, setPassword };
+module.exports = { authenticate, create, byUsername, publicProfile, count, hashPw, verifyPw, setPassword, startNextSemester };

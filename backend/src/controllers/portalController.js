@@ -18,6 +18,7 @@
 const jwt    = require('jsonwebtoken');
 const db     = require('../config/db');
 const portal = require('../utils/portalClient');
+const { ensureGpaHistory, archiveIfNewSemester } = require('../utils/gpaHistory');
 
 // Signed, short-lived links for opening course files in the phone's browser,
 // which can't send the app's Authorization header.
@@ -234,9 +235,22 @@ async function sync(req, res) {
       result.timetable = slotRows.length;
     }
 
-    // ── Grades → gpa_courses + gpa_assessments (replace portal-sourced) ──
-    await db.query('DELETE FROM gpa_courses WHERE user_id = ? AND source = ?', [userId, 'portal']);
-    for (const c of (grades.courses || [])) {
+    // ── Grades → gpa_courses + gpa_assessments ──
+    // Only the portal's current semester is replaced. When the portal has moved on
+    // to a new semester, the old one is kept as history (its GPA still counts in CGPA).
+    const gradeCourses = grades.courses || [];
+    if (gradeCourses.length) {
+      const portalSemester = gradeCourses.find(c => c.semester)?.semester || null;
+      await ensureGpaHistory();
+      const moved = await archiveIfNewSemester(userId, portalSemester);
+      if (moved.archived) result.archivedSemester = moved.previous;
+      await db.query(
+        `DELETE FROM gpa_courses
+          WHERE user_id = ? AND source = 'portal' AND (archived_at IS NULL OR semester <=> ?)`,
+        [userId, portalSemester]
+      );
+    }
+    for (const c of gradeCourses) {
       const [r] = await db.query(
         `INSERT INTO gpa_courses (user_id, course_code, course_name, credit_hours, semester, source)
          VALUES (?, ?, ?, ?, ?, 'portal')`,
@@ -261,7 +275,8 @@ async function sync(req, res) {
 
     return res.json({
       success: true,
-      message: `Synced ${result.timetable} classes, ${result.grades} courses, ${result.assignments} assignments`,
+      message: `Synced ${result.timetable} classes, ${result.grades} courses, ${result.assignments} assignments`
+        + (result.archivedSemester ? `. ${result.archivedSemester} moved to GPA history` : ''),
       synced: result,
     });
   } catch (err) {

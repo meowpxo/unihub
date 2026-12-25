@@ -1,20 +1,82 @@
-import { useState, useCallback } from 'react';
-import { useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet,
-  TouchableOpacity, Switch, Alert, ActivityIndicator,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView, StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { router } from 'expo-router';
 import { Colors } from '../constants/Colors';
 import { apiFetch } from '../constants/api';
+import { getGpaTarget, parseGpaTarget, setGpaTarget } from '../constants/goals';
 import {
-  getNotificationPrefs, setNotificationPref, clearNotifications, notificationsSupported,
+  clearNotifications,
+  DEFAULT_REMINDERS,
+  describeReminders,
+  EARLY_EVERY_CHOICES,
+  earlyReminderDays,
+  formatHour,
+  getNotificationPrefs,
+  getReminderSettings,
+  MAX_EARLY_DAYS,
+  notificationsSupported,
+  setNotificationPref,
+  setReminderSettings,
 } from '../constants/notifications';
 
+const TARGET_CHOICES = ['3.00', '3.33', '3.50', '3.67', '4.00'];
+
+// "[-]  9:00 AM  [+]" stepper used in the Deadline Reminders sheet.
+function Stepper({ label, hint, value, min, max, format, onChange }) {
+  return (
+    <View style={styles.mField}>
+      {label ? <Text style={styles.mLabel}>{label}</Text> : null}
+      <View style={styles.stepperRow}>
+        <TouchableOpacity style={styles.stepBtn} onPress={() => onChange(Math.max(min, value - 1))} activeOpacity={0.7}>
+          <Ionicons name="remove" size={20} color={Colors.accent} />
+        </TouchableOpacity>
+        <Text style={styles.stepValue}>{format(value)}</Text>
+        <TouchableOpacity style={styles.stepBtn} onPress={() => onChange(Math.min(max, value + 1))} activeOpacity={0.7}>
+          <Ionicons name="add" size={20} color={Colors.accent} />
+        </TouchableOpacity>
+      </View>
+      {hint ? <Text style={styles.stepHint}>{hint}</Text> : null}
+    </View>
+  );
+}
+
+const HourStepper = (props) => <Stepper {...props} min={0} max={23} format={formatHour} />;
+
+// A section title with an on/off switch, e.g. "Day before the deadline  [on]".
+function ToggleRow({ label, hint, value, onChange }) {
+  return (
+    <View style={styles.toggleRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.mLabel}>{label}</Text>
+        {hint ? <Text style={styles.stepHint}>{hint}</Text> : null}
+      </View>
+      <Switch value={value} onValueChange={onChange} trackColor={{ false: Colors.border, true: Colors.accent }} thumbColor="white" />
+    </View>
+  );
+}
+
+function earlyPreview(s) {
+  const days = earlyReminderDays(s);
+  if (!days.length) return 'No early reminders';
+  return `Reminds you ${days.map(d => `${d}`).join(', ')} days before`;
+}
+
 const NOTIF_UNAVAILABLE = 'Not available in Expo Go on Android';
-import { Ionicons } from '@expo/vector-icons';
 
 function SettingItem({ icon, iconColor, iconBg, label, sub, hasToggle, toggleVal, onToggle, danger, onPress }) {
   const ic = danger ? Colors.accent3 : (iconColor || Colors.accent);
@@ -50,7 +112,14 @@ export default function ProfileScreen() {
   const [notifs, setNotifs]   = useState(true);
   const [clash, setClash]     = useState(true);
   const [uploads, setUploads] = useState(true);
+  const [overdue, setOverdue] = useState(true);
   const [gcal, setGcal]       = useState(null);
+  const [times, setTimes]     = useState(DEFAULT_REMINDERS);
+  const [showTimes, setShowTimes] = useState(false);
+  const [draftTimes, setDraftTimes] = useState(DEFAULT_REMINDERS);
+  const [gpaTarget, setGpaTargetState] = useState(null);
+  const [showTarget, setShowTarget]   = useState(false);
+  const [targetText, setTargetText]   = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -64,6 +133,9 @@ export default function ProfileScreen() {
       setNotifs(prefs.deadlines);
       setClash(prefs.clash);
       setUploads(prefs.uploads);
+      setOverdue(prefs.overdue);
+      getReminderSettings().then(setTimes);
+      getGpaTarget().then(setGpaTargetState);
 
       const [dashData, gpaData] = await Promise.all([
         apiFetch('/schedule/dashboard'),
@@ -84,6 +156,32 @@ export default function ProfileScreen() {
   function toggleNotifPref(name, value, setter) {
     setter(value);
     setNotificationPref(name, value).catch(e => console.warn('Notification pref error:', e.message));
+  }
+
+  function openTimes() {
+    setDraftTimes(times);
+    setShowTimes(true);
+  }
+
+  function saveTimes() {
+    setTimes(draftTimes);
+    setShowTimes(false);
+    setReminderSettings(draftTimes).catch(e => console.warn('Reminder settings error:', e.message));
+  }
+
+  function openTarget() {
+    setTargetText(gpaTarget !== null ? gpaTarget.toFixed(2) : '');
+    setShowTarget(true);
+  }
+
+  async function saveTarget(clear = false) {
+    const value = clear ? null : parseGpaTarget(targetText);
+    if (!clear && value === null) {
+      return Alert.alert('Invalid target', 'Enter a GPA between 0.01 and 4.00, for example 3.50.');
+    }
+    await setGpaTarget(value);
+    setGpaTargetState(value);
+    setShowTarget(false);
   }
 
   async function handleLogout() {
@@ -128,7 +226,7 @@ export default function ProfileScreen() {
           <Text style={styles.profileId}>{user?.student_id || '—'}  ·  {user?.email || ''}</Text>
           <View style={styles.profileStats}>
             {[
-              { val: cgpa !== null ? cgpa.toFixed(2) : '—', label: 'GPA',       color: Colors.accent },
+              { val: cgpa !== null ? cgpa.toFixed(2) : '—', label: 'CGPA',      color: Colors.accent },
               { val: String(stats.completedTasks),           label: 'Tasks Done', color: Colors.accent4 },
               { val: String(stats.upcomingDeadlines),        label: 'Due Soon',   color: Colors.warn },
             ].map((s, i) => (
@@ -165,12 +263,26 @@ export default function ProfileScreen() {
           <SettingItem icon="notifications" iconColor={Colors.warn} label="Deadline Reminders"
             sub={notificationsSupported ? 'Push alerts for upcoming tasks' : NOTIF_UNAVAILABLE}
             hasToggle toggleVal={notifs} onToggle={v => toggleNotifPref('deadlines', v, setNotifs)} />
+          <SettingItem icon="alarm" iconColor={Colors.accent3} label="Overdue Alerts"
+            sub={notificationsSupported ? 'Remind me when a task is past its deadline' : NOTIF_UNAVAILABLE}
+            hasToggle toggleVal={overdue} onToggle={v => toggleNotifPref('overdue', v, setOverdue)} />
+          <SettingItem icon="time" iconColor={Colors.warn} label="Reminder Schedule"
+            sub={describeReminders(times)}
+            onPress={openTimes} />
           <SettingItem icon="flash" iconColor={Colors.accent3} label="Clash Alerts"
             sub={notificationsSupported ? 'Warn when multiple deadlines clash' : NOTIF_UNAVAILABLE}
             hasToggle toggleVal={clash} onToggle={v => toggleNotifPref('clash', v, setClash)} />
           <SettingItem icon="book" iconColor={Colors.accent} label="Course Updates"
             sub={notificationsSupported ? 'When a lecturer posts new material' : NOTIF_UNAVAILABLE}
             hasToggle toggleVal={uploads} onToggle={v => toggleNotifPref('uploads', v, setUploads)} />
+        </View>
+
+        {/* Academic goals */}
+        <Text style={styles.groupTitle}>Academic Goals</Text>
+        <View style={styles.settingsGroup}>
+          <SettingItem icon="trophy" iconColor={Colors.amber} label="GPA Target"
+            sub={gpaTarget !== null ? `Target ${gpaTarget.toFixed(2)} · see predictions on the GPA tab` : 'Set a goal to get predictions'}
+            onPress={openTarget} />
         </View>
 
         {/* Account */}
@@ -184,6 +296,102 @@ export default function ProfileScreen() {
         </View>
 
       </ScrollView>
+
+      {/* Deadline Reminders */}
+      <Modal visible={showTimes} animationType="slide" transparent onRequestClose={() => setShowTimes(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '90%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Reminder Schedule</Text>
+              <TouchableOpacity onPress={() => setShowTimes(false)}><Ionicons name="close" size={22} color={Colors.muted} /></TouchableOpacity>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {/* Early reminders */}
+              <ToggleRow label="Early reminders" hint="Remind me in the days leading up to a deadline"
+                value={draftTimes.earlyDays >= 2}
+                onChange={on => setDraftTimes(t => ({ ...t, earlyDays: on ? Math.max(DEFAULT_REMINDERS.earlyDays, 2) : 0 }))} />
+              {draftTimes.earlyDays >= 2 && (
+                <View style={styles.subSection}>
+                  <Stepper label="Start reminding" min={2} max={MAX_EARLY_DAYS}
+                    value={draftTimes.earlyDays} format={d => `${d} days before`}
+                    onChange={d => setDraftTimes(t => ({ ...t, earlyDays: d }))} />
+                  <Text style={styles.mLabel}>How often</Text>
+                  <View style={styles.chipRow}>
+                    {EARLY_EVERY_CHOICES.map(c => {
+                      const active = draftTimes.earlyEvery === c.value;
+                      return (
+                        <TouchableOpacity key={c.value} style={[styles.chip, active && styles.chipActive]}
+                          onPress={() => setDraftTimes(t => ({ ...t, earlyEvery: c.value }))} activeOpacity={0.7}>
+                          <Text style={[styles.chipText, active && styles.chipTextActive]}>{c.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <HourStepper label="At" value={draftTimes.earlyHour}
+                    onChange={h => setDraftTimes(t => ({ ...t, earlyHour: h }))} hint={earlyPreview(draftTimes)} />
+                </View>
+              )}
+
+              {/* Day before */}
+              <ToggleRow label="Day before the deadline" hint="Sends “Due tomorrow”"
+                value={draftTimes.dayBefore} onChange={on => setDraftTimes(t => ({ ...t, dayBefore: on }))} />
+              {draftTimes.dayBefore && (
+                <View style={styles.subSection}>
+                  <HourStepper value={draftTimes.beforeHour} onChange={h => setDraftTimes(t => ({ ...t, beforeHour: h }))} />
+                </View>
+              )}
+
+              {/* Due day */}
+              <ToggleRow label="On the deadline day" hint="Sends “Due today”"
+                value={draftTimes.dueDay} onChange={on => setDraftTimes(t => ({ ...t, dueDay: on }))} />
+              {draftTimes.dueDay && (
+                <View style={styles.subSection}>
+                  <HourStepper value={draftTimes.dueHour} onChange={h => setDraftTimes(t => ({ ...t, dueHour: h }))} />
+                </View>
+              )}
+
+              <TouchableOpacity style={styles.saveBtn} onPress={saveTimes} activeOpacity={0.85}>
+                <Text style={styles.saveBtnText}>Save Reminders</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* GPA Target */}
+      <Modal visible={showTarget} animationType="slide" transparent onRequestClose={() => setShowTarget(false)}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>GPA Target</Text>
+              <TouchableOpacity onPress={() => setShowTarget(false)}><Ionicons name="close" size={22} color={Colors.muted} /></TouchableOpacity>
+            </View>
+            <View style={styles.mField}>
+              <Text style={styles.mLabel}>Target GPA (0.01 – 4.00)</Text>
+              <TextInput
+                style={styles.mInput} placeholder="3.50" placeholderTextColor={Colors.muted}
+                keyboardType="decimal-pad" value={targetText} onChangeText={setTargetText}
+              />
+            </View>
+            <View style={styles.chipRow}>
+              {TARGET_CHOICES.map(v => (
+                <TouchableOpacity key={v} style={[styles.chip, targetText === v && styles.chipActive]}
+                  onPress={() => setTargetText(v)} activeOpacity={0.7}>
+                  <Text style={[styles.chipText, targetText === v && styles.chipTextActive]}>{v}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TouchableOpacity style={styles.saveBtn} onPress={() => saveTarget(false)} activeOpacity={0.85}>
+              <Text style={styles.saveBtnText}>Save Target</Text>
+            </TouchableOpacity>
+            {gpaTarget !== null && (
+              <TouchableOpacity style={styles.clearBtn} onPress={() => saveTarget(true)} activeOpacity={0.7}>
+                <Text style={styles.clearBtnText}>Remove target</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -233,4 +441,43 @@ const styles = StyleSheet.create({
   settingLabel: { fontSize: 14, fontWeight: '500', color: Colors.text },
   settingSub: { fontSize: 12, color: Colors.muted, marginTop: 2 },
   settingArrow: { fontSize: 20, color: Colors.muted },
+
+  modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' },
+  modalCard: {
+    backgroundColor: Colors.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    padding: 24, paddingBottom: 32,
+  },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: Colors.text, flex: 1 },
+
+  mField: { marginBottom: 16 },
+  mLabel: { fontSize: 11, fontWeight: '700', color: Colors.text, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 8 },
+  mInput: {
+    backgroundColor: Colors.bg, borderWidth: 1, borderColor: Colors.border,
+    borderRadius: 12, paddingHorizontal: 14, height: 46, fontSize: 14, color: Colors.text,
+  },
+
+  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stepBtn: {
+    width: 44, height: 44, borderRadius: 14, borderWidth: 1, borderColor: Colors.border,
+    backgroundColor: Colors.bg, alignItems: 'center', justifyContent: 'center',
+  },
+  stepValue: { flex: 1, textAlign: 'center', fontSize: 20, fontWeight: '800', color: Colors.text },
+  stepHint: { fontSize: 11, color: Colors.muted, marginTop: 6 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+  subSection: { paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: Colors.border, marginBottom: 12 },
+
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  chip: { paddingVertical: 7, paddingHorizontal: 14, borderRadius: 99, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.bg },
+  chipActive: { backgroundColor: Colors.accent, borderColor: Colors.accent },
+  chipText: { fontSize: 12, fontWeight: '600', color: Colors.muted },
+  chipTextActive: { color: 'white' },
+
+  saveBtn: {
+    backgroundColor: Colors.accent, borderRadius: 14, height: 52,
+    alignItems: 'center', justifyContent: 'center', marginTop: 8,
+  },
+  saveBtnText: { color: 'white', fontSize: 16, fontWeight: '800' },
+  clearBtn: { alignItems: 'center', paddingVertical: 14 },
+  clearBtnText: { fontSize: 13, fontWeight: '700', color: Colors.accent3 },
 });

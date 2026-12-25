@@ -149,6 +149,21 @@ app.post('/api/portal/register', (req, res) => {
   return res.status(201).json({ success: true, token, student: store.publicProfile(student) });
 });
 
+// ── TESTING ONLY: start the next semester for a student ──────────────────────
+// POST /api/dev/next-semester  { student_id }  (only from this computer)
+// Gives the student a new semester label and fresh courses, so UniHub's next portal
+// sync moves the old semester into GPA history.
+app.post('/api/dev/next-semester', (req, res) => {
+  const ip = req.socket.remoteAddress || '';
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip)) {
+    return res.status(403).json({ success: false, message: 'Only allowed from this computer' });
+  }
+  const s = store.startNextSemester(req.body?.student_id);
+  if (!s) return res.status(404).json({ success: false, message: 'Student not found' });
+  console.log(`[dev] ${s.student_id} moved on to ${s.semester}`);
+  return res.json({ success: true, student_id: s.student_id, semester: s.semester, courses: s.data.grades.length });
+});
+
 // ── Student login (persisted accounts from store.js) ──────────────────────────
 // POST /api/portal/login  { username, password } -> { success, token, student }
 app.post('/api/portal/login', (req, res) => {

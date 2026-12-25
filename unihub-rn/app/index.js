@@ -90,7 +90,7 @@ export default function DashboardScreen() {
       setUpcoming(dashData.upcoming || []);
       setWorkload(dashData.workload || []);
       setClash(clashData.clashes || []);
-      setGpa(gpaData.cgpa);
+      setGpa(gpaData.semesterGpa ?? gpaData.cgpa);
       setMoodleStatus(moodleData);
       syncNotifications();
     } catch (e) {

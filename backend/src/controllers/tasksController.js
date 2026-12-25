@@ -65,11 +65,18 @@ async function updateTask(req, res) {
   try {
     const { id } = req.params;
     const { title, course, course_code, task_type, priority, due_date, notes } = req.body;
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ success: false, message: 'Title is required' });
+    }
+    const TYPES = ['assignment', 'lab', 'study', 'fyp', 'personal', 'quiz', 'other'];
+    const PRIORITIES = ['High', 'Med', 'Low'];
     const [result] = await db.query(
       `UPDATE tasks SET title=?, course=?, course_code=?, task_type=?, priority=?, due_date=?, notes=?
        WHERE id=? AND user_id=?`,
-      [title, course || null, course_code || null, task_type || 'other',
-       priority || 'Med', due_date || null, notes || null, id, req.user.id]
+      [String(title).trim(), course || null, course_code || null,
+       TYPES.includes(task_type) ? task_type : 'other',
+       PRIORITIES.includes(priority) ? priority : 'Med',
+       due_date || null, notes || null, id, req.user.id]
     );
     if (result.affectedRows === 0) return res.status(404).json({ success: false, message: 'Task not found' });
     return res.json({ success: true, message: 'Task updated' });

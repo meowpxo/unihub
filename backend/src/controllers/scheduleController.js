@@ -257,7 +257,97 @@ async function bulkAddTimetableSlots(req, res) {
   }
 }
 
+// ── GET /api/schedule/calendar?from=YYYY-MM-DD&to=YYYY-MM-DD ──────────────────
+// Everything for the month view (components/CalendarOverview.js), one item per
+// day it appears on:
+//   class       weekly timetable slots, repeated on every matching weekday
+//   assessment  assignments synced from the portal (set by the lecturer)
+//   task        the student's own tasks
+//   date        academic-calendar dates saved from a PDF
+// `clashes` lists days with 2+ deadlines (open tasks/assessments and dates),
+// the same rule as /schedule/clash, so the calendar can flag them.
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_CALENDAR_DAYS = 62;
+
+const hhmm = (t) => (t ? String(t).slice(0, 5) : null);
+// Portal assignments keep their due time in the notes ("Due at 23:59").
+const dueTimeFromNotes = (notes) => (String(notes || '').match(/Due at (\d{1,2}:\d{2})/) || [])[1] || null;
+
+async function getCalendar(req, res) {
+  try {
+    const { from, to } = req.query;
+    if (!YMD.test(from || '') || !YMD.test(to || '') || from > to) {
+      return res.status(400).json({ success: false, message: 'from and to must be dates (YYYY-MM-DD), from before to' });
+    }
+    // Walk the range in UTC so time zones and DST can't skip or repeat a day.
+    const toUtc = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+    const days = [];
+    for (let d = toUtc(from); d <= toUtc(to); d.setUTCDate(d.getUTCDate() + 1)) {
+      days.push({ date: d.toISOString().slice(0, 10), dow: d.getUTCDay() });
+      if (days.length > MAX_CALENDAR_DAYS) {
+        return res.status(400).json({ success: false, message: `Ask for at most ${MAX_CALENDAR_DAYS} days at a time` });
+      }
+    }
+
+    const uid = req.user.id;
+    const [[slots], [tasks], [events]] = await Promise.all([
+      db.query('SELECT * FROM timetable_slots WHERE user_id = ?', [uid]),
+      db.query(
+        `SELECT id, title, course_code, task_type, priority, is_done, source, notes,
+                DATE_FORMAT(due_date, '%Y-%m-%d') AS date
+         FROM tasks WHERE user_id = ? AND due_date BETWEEN ? AND ?`,
+        [uid, from, to]
+      ),
+      db.query(
+        `SELECT id, title, event_type, DATE_FORMAT(event_date, '%Y-%m-%d') AS date
+         FROM schedule_events
+         WHERE user_id = ? AND saved_to_schedule = 1 AND event_date BETWEEN ? AND ?`,
+        [uid, from, to]
+      ),
+    ]);
+
+    const items = [];
+    for (const day of days) {
+      for (const s of slots) {
+        if (Number(s.day_of_week) !== day.dow) continue;
+        items.push({
+          id: `class-${s.id}-${day.date}`, category: 'class', date: day.date,
+          title: s.course_name, course_code: s.course_code,
+          start: hhmm(s.start_time), end: hhmm(s.end_time),
+          detail: [s.slot_type, s.venue].filter(Boolean).join(' · '),
+        });
+      }
+    }
+    for (const t of tasks) {
+      items.push({
+        id: `task-${t.id}`, category: t.source === 'moodle' ? 'assessment' : 'task', date: t.date,
+        title: t.title, course_code: t.course_code,
+        start: dueTimeFromNotes(t.notes), end: null,
+        detail: t.task_type, done: !!t.is_done,
+      });
+    }
+    for (const e of events) {
+      items.push({
+        id: `date-${e.id}`, category: 'date', date: e.date,
+        title: e.title, course_code: null, start: null, end: null, detail: e.event_type,
+      });
+    }
+
+    const deadlines = {};
+    for (const i of items) {
+      if (i.category === 'class' || i.done) continue;
+      deadlines[i.date] = (deadlines[i.date] || 0) + 1;
+    }
+    const clashes = Object.keys(deadlines).filter((d) => deadlines[d] >= 2).sort();
+
+    return res.json({ success: true, items, clashes });
+  } catch (err) {
+    console.error('getCalendar error:', err);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+}
+
 module.exports = {
   getTimetable, addTimetableSlot, deleteTimetableSlot,
-  getSavedEvents, getClash, getDashboard, bulkAddTimetableSlots,
+  getSavedEvents, getClash, getDashboard, bulkAddTimetableSlots, getCalendar,
 };

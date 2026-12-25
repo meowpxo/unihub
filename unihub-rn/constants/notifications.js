@@ -15,9 +15,9 @@
  * so there the module is never loaded and everything below is a no-op. Use a
  * development build (npx expo run:android) to get notifications on Android.
  */
-import { Platform } from 'react-native';
-import Constants, { ExecutionEnvironment } from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
+import { Platform } from 'react-native';
 import { apiFetch } from './api';
 
 const isExpoGoAndroid =
@@ -32,8 +32,31 @@ const PREF_KEYS = {
   deadlines: 'unihub_notif_deadlines',
   clash:     'unihub_notif_clash',
   uploads:   'unihub_notif_uploads',
+  overdue:   'unihub_notif_overdue',
 };
+// Deadline reminder settings (Profile → Deadline Reminders), stored as one JSON value.
+//   earlyDays  – start reminding this many days before the due date (0 = no early reminders)
+//   earlyEvery – then repeat every N days until 2 days before (0 = only once)
+//   earlyHour  – time of day for those early reminders
+//   dayBefore / beforeHour – "Due tomorrow" reminder on/off and its time
+//   dueDay    / dueHour    – "Due today" reminder on/off and its time
+const REMINDER_SETTINGS_KEY = 'unihub_reminder_settings';
+const OLD_REMINDER_KEYS = { beforeHour: 'unihub_remind_before_hour', dueHour: 'unihub_remind_due_hour' };
+export const DEFAULT_REMINDERS = {
+  earlyDays: 3, earlyEvery: 1, earlyHour: 9,
+  dayBefore: true, beforeHour: 9,
+  dueDay: true, dueHour: 8,
+};
+export const MAX_EARLY_DAYS = 14;
+export const EARLY_EVERY_CHOICES = [
+  { value: 1, label: 'Every day' },
+  { value: 2, label: 'Every 2 days' },
+  { value: 3, label: 'Every 3 days' },
+  { value: 0, label: 'Only once' },
+];
+const OVERDUE_HOUR = 9;                        // "overdue" alert, the morning after the deadline
 const CLASH_ALERTED_KEY = 'unihub_clash_alerted';
+const OVERDUE_ALERTED_KEY = 'unihub_overdue_alerted';
 const PUSH_TOKEN_KEY = 'unihub_push_token';
 const CHANNEL_ID = 'reminders';
 const UPLOADS_CHANNEL_ID = 'course-updates';   // must match backend/src/utils/expoPush.js
@@ -51,12 +74,80 @@ Notifications?.setNotificationHandler({
 
 // ── Preferences (Profile toggles) ────────────────────────────────────────────
 export async function getNotificationPrefs() {
-  const [d, c, u] = await Promise.all([
+  const [d, c, u, o] = await Promise.all([
     AsyncStorage.getItem(PREF_KEYS.deadlines),
     AsyncStorage.getItem(PREF_KEYS.clash),
     AsyncStorage.getItem(PREF_KEYS.uploads),
+    AsyncStorage.getItem(PREF_KEYS.overdue),
   ]);
-  return { deadlines: d !== '0', clash: c !== '0', uploads: u !== '0' };   // all on by default
+  return { deadlines: d !== '0', clash: c !== '0', uploads: u !== '0', overdue: o !== '0' };   // all on by default
+}
+
+// ── Deadline reminder settings (Profile → Deadline Reminders) ────────────────
+function validInt(value, min, max, fallback) {
+  const n = parseInt(value, 10);
+  return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+}
+
+function cleanReminders(s = {}) {
+  const d = DEFAULT_REMINDERS;
+  return {
+    earlyDays:  validInt(s.earlyDays, 0, MAX_EARLY_DAYS, d.earlyDays),
+    earlyEvery: EARLY_EVERY_CHOICES.some(c => c.value === Number(s.earlyEvery)) ? Number(s.earlyEvery) : d.earlyEvery,
+    earlyHour:  validInt(s.earlyHour, 0, 23, d.earlyHour),
+    dayBefore:  typeof s.dayBefore === 'boolean' ? s.dayBefore : d.dayBefore,
+    beforeHour: validInt(s.beforeHour, 0, 23, d.beforeHour),
+    dueDay:     typeof s.dueDay === 'boolean' ? s.dueDay : d.dueDay,
+    dueHour:    validInt(s.dueHour, 0, 23, d.dueHour),
+  };
+}
+
+export async function getReminderSettings() {
+  let saved = null;
+  try { saved = JSON.parse(await AsyncStorage.getItem(REMINDER_SETTINGS_KEY)); } catch {}
+  if (!saved) {
+    // Keep the times chosen with the older "Reminder Times" screen
+    const [b, d] = await Promise.all([
+      AsyncStorage.getItem(OLD_REMINDER_KEYS.beforeHour),
+      AsyncStorage.getItem(OLD_REMINDER_KEYS.dueHour),
+    ]);
+    saved = { beforeHour: b, dueHour: d };
+  }
+  return cleanReminders(saved);
+}
+
+export async function setReminderSettings(settings) {
+  await AsyncStorage.setItem(REMINDER_SETTINGS_KEY, JSON.stringify(cleanReminders(settings)));
+  return syncNotifications();
+}
+
+// Days before the due date that get an early reminder, e.g. 7 days every 2 → [7, 5, 3].
+// Stops at 2; the day before and the due day have their own reminders.
+export function earlyReminderDays({ earlyDays, earlyEvery }) {
+  if (earlyDays < 2) return [];
+  if (!earlyEvery) return [earlyDays];
+  const days = [];
+  for (let d = earlyDays; d >= 2; d -= earlyEvery) days.push(d);
+  return days;
+}
+
+// One-line summary for the Profile row.
+export function describeReminders(s) {
+  const parts = [];
+  const early = earlyReminderDays(s);
+  if (early.length) {
+    const every = EARLY_EVERY_CHOICES.find(c => c.value === s.earlyEvery);
+    parts.push(s.earlyEvery ? `From ${s.earlyDays} days before, ${every.label.toLowerCase()}` : `${s.earlyDays} days before`);
+  }
+  if (s.dayBefore) parts.push(`day before ${formatHour(s.beforeHour)}`);
+  if (s.dueDay)    parts.push(`due day ${formatHour(s.dueHour)}`);
+  if (!parts.length) return 'No deadline reminders';
+  const text = parts.join(' · ');
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+export function formatHour(hour) {
+  return `${hour % 12 || 12}:00 ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
 export async function setNotificationPref(name, enabled) {
@@ -107,8 +198,13 @@ function dayLabel(day) {
   return day.toLocaleDateString('en', { weekday: 'long', month: 'short', day: 'numeric' });
 }
 
+function ymd(day) {
+  const p = n => String(n).padStart(2, '0');
+  return `${day.getFullYear()}-${p(day.getMonth() + 1)}-${p(day.getDate())}`;
+}
+
 // ── Build the list of notifications to schedule ──────────────────────────────
-function deadlineNotifications(tasks, now) {
+function deadlineNotifications(tasks, now, times) {
   const out = [];
   for (const t of tasks) {
     if (t.is_done) continue;
@@ -116,12 +212,73 @@ function deadlineNotifications(tasks, now) {
     if (!due) continue;
     const course = t.course_code || t.course;
     const what = course ? `${t.title} (${course})` : t.title;
-    out.push(
-      { date: at(due, 1, 9), title: 'Due tomorrow', body: what, data: { type: 'deadline', taskId: t.id } },
-      { date: at(due, 0, 8), title: 'Due today',    body: what, data: { type: 'deadline', taskId: t.id } },
-    );
+    const data = { type: 'deadline', taskId: t.id };
+    for (const d of earlyReminderDays(times)) {
+      out.push({ date: at(due, d, times.earlyHour), title: `Due in ${d} days`, body: `${what} · due ${dayLabel(due)}`, data });
+    }
+    if (times.dayBefore) out.push({ date: at(due, 1, times.beforeHour), title: 'Due tomorrow', body: what, data });
+    if (times.dueDay)    out.push({ date: at(due, 0, times.dueHour),    title: 'Due today',    body: what, data });
   }
   return out.filter(n => n.date > now);
+}
+
+// Academic-calendar dates saved from a PDF (exams, registration, holidays...):
+// a "Tomorrow" reminder at the day-before reminder time.
+const EVENT_LABEL = {
+  exam: 'Exam', holiday: 'Holiday', break: 'Semester break', registration: 'Registration',
+  deadline: 'Deadline', orientation: 'Orientation', semester: 'Semester date', other: 'Academic date',
+};
+
+function academicDateNotifications(events, now, times) {
+  const out = [];
+  for (const e of events) {
+    const day = toLocalDay(e.event_date);
+    if (!day) continue;
+    out.push({
+      date:  at(day, 1, times.beforeHour),
+      title: `Tomorrow: ${e.title}`,
+      body:  `${EVENT_LABEL[e.event_type] || 'Academic date'} on ${dayLabel(day)}`,
+      data:  { type: 'academic_date', eventId: e.id },
+    });
+  }
+  return out.filter(n => n.date > now);
+}
+
+// Overdue alerts: one the morning after each deadline, plus a single summary
+// (at most once a day) for tasks that are already overdue.
+async function overdueNotifications(tasks, now) {
+  const out = [];
+  const today = toLocalDay(now.toISOString());
+  const overdue = [];
+
+  for (const t of tasks) {
+    if (t.is_done) continue;
+    const due = toLocalDay(t.due_date);
+    if (!due) continue;
+    const course = t.course_code || t.course;
+    const what = course ? `${t.title} (${course})` : t.title;
+    if (due < today) {
+      overdue.push(what);
+    } else {
+      out.push({
+        date: at(due, -1, OVERDUE_HOUR), title: 'Task overdue',
+        body: `${what} was due ${dayLabel(due)}`,
+        data: { type: 'overdue', taskId: t.id },
+      });
+    }
+  }
+
+  if (overdue.length && (await AsyncStorage.getItem(OVERDUE_ALERTED_KEY)) !== ymd(today)) {
+    await AsyncStorage.setItem(OVERDUE_ALERTED_KEY, ymd(today));
+    const more = overdue.length > 3 ? ` and ${overdue.length - 3} more` : '';
+    out.push({
+      date: null,
+      title: overdue.length === 1 ? 'Task overdue' : `${overdue.length} tasks overdue`,
+      body:  overdue.slice(0, 3).join(', ') + more,
+      data:  { type: 'overdue' },
+    });
+  }
+  return out.filter(n => !n.date || n.date > now);
 }
 
 async function clashNotifications(clashes, now) {
@@ -255,7 +412,7 @@ async function doSync() {
 
   const token = await AsyncStorage.getItem('unihub_token');
   const prefs = await getNotificationPrefs();
-  if (!token || (!prefs.deadlines && !prefs.clash && !prefs.uploads)) return;
+  if (!token || (!prefs.deadlines && !prefs.clash && !prefs.uploads && !prefs.overdue)) return;
   if (!(await ensurePermission())) return;
 
   if (prefs.uploads) {
@@ -265,14 +422,19 @@ async function doSync() {
 
   const now = new Date();
   const horizon = at(now, -LOOKAHEAD_DAYS, 23);
-  const [tasksData, clashData] = await Promise.all([
-    prefs.deadlines ? apiFetch('/tasks?done=0') : { tasks: [] },
-    prefs.clash     ? apiFetch('/schedule/clash') : { clashes: [] },
+  const [tasksData, clashData, eventsData, times] = await Promise.all([
+    prefs.deadlines || prefs.overdue ? apiFetch('/tasks?done=0') : { tasks: [] },
+    prefs.clash                      ? apiFetch('/schedule/clash') : { clashes: [] },
+    prefs.deadlines ? apiFetch('/schedule/events').catch(() => ({ events: [] })) : { events: [] },
+    getReminderSettings(),
   ]);
+  const tasks = tasksData.tasks || [];
 
   const pending = [
     ...(await clashNotifications(clashData.clashes || [], now)),
-    ...deadlineNotifications(tasksData.tasks || [], now),
+    ...(prefs.deadlines ? deadlineNotifications(tasks, now, times) : []),
+    ...(prefs.deadlines ? academicDateNotifications(eventsData.events || [], now, times) : []),
+    ...(prefs.overdue   ? await overdueNotifications(tasks, now)  : []),
   ]
     .filter(n => !n.date || n.date <= horizon)
     .sort((a, b) => (a.date || 0) - (b.date || 0))
@@ -292,4 +454,5 @@ export async function clearNotifications() {
   await unregisterPushToken();
   await Notifications.cancelAllScheduledNotificationsAsync();
   await AsyncStorage.removeItem(CLASH_ALERTED_KEY);
+  await AsyncStorage.removeItem(OVERDUE_ALERTED_KEY);
 }

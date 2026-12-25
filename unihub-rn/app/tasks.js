@@ -17,12 +17,28 @@ import { apiFetch } from '../constants/api';
 import { syncNotifications } from '../constants/notifications';
 import { syncPortal, useNewAssignments } from '../constants/portalSync';
 
-const FILTERS       = ['All', 'assignment', 'lab', 'study', 'fyp', 'quiz', 'other'];
-const FILTER_LABELS = { All: 'All', assignment: 'Assignment', lab: 'Lab', study: 'Study', fyp: 'FYP', quiz: 'Quiz', other: 'Other' };
+const FILTERS       = ['All', 'assignment', 'lab', 'study', 'fyp', 'quiz', 'personal', 'other'];
+const FILTER_LABELS = { All: 'All', assignment: 'Assignment', lab: 'Lab', study: 'Study', fyp: 'FYP', quiz: 'Quiz', personal: 'Personal', other: 'Other' };
 const PRI_COLORS    = { High: Colors.accent3, Med: Colors.warn, Low: Colors.accent4 };
-const TYPE_COLORS   = { assignment: Colors.accent, lab: Colors.accent2, study: Colors.accent4, fyp: Colors.accent3, quiz: Colors.warn, other: Colors.muted };
+const TYPE_COLORS   = { assignment: Colors.accent, lab: Colors.accent2, study: Colors.accent4, fyp: Colors.accent3, quiz: Colors.warn, personal: Colors.purple, other: Colors.muted };
 const PRIORITIES    = ['High', 'Med', 'Low'];
-const TASK_TYPES    = ['assignment', 'lab', 'study', 'fyp', 'quiz', 'other'];
+const TASK_TYPES    = ['assignment', 'lab', 'study', 'fyp', 'quiz', 'personal', 'other'];
+
+const EMPTY_FORM = {
+  title: '', course: '', course_code: '',
+  task_type: 'assignment', priority: 'Med', due_date: '',
+};
+
+// The API sends dates as timestamps; the form wants the local day as YYYY-MM-DD.
+function toYmd(value) {
+  if (!value) return '';
+  const s = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (isNaN(d)) return '';
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 // Courses from the student portal; tapping one opens its materials page.
 function CoursesList({ courses, pendingByCode, notConnected, error }) {
@@ -105,10 +121,8 @@ export default function TasksScreen() {
   const [syncing, setSyncing]       = useState(false);
   const [syncStatus, setSyncStatus] = useState(null); // { count, last_sync, isDummy }
 
-  const [form, setForm] = useState({
-    title: '', course: '', course_code: '',
-    task_type: 'assignment', priority: 'Med', due_date: '',
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [editing, setEditing] = useState(null);   // the task being edited, or null when adding
 
   const load = useCallback(async () => {
     try {
@@ -203,23 +217,53 @@ export default function TasksScreen() {
     );
   }
 
-  async function handleCreate() {
+  function openCreate() {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setShowModal(true);
+  }
+
+  function openEdit(t) {
+    setEditing(t);
+    setForm({
+      title:       t.title || '',
+      course:      t.course || '',
+      course_code: t.course_code || '',
+      task_type:   TASK_TYPES.includes(t.task_type) ? t.task_type : 'other',
+      priority:    PRIORITIES.includes(t.priority) ? t.priority : 'Med',
+      due_date:    toYmd(t.due_date),
+    });
+    setShowModal(true);
+  }
+
+  async function handleSave() {
     if (!form.title.trim()) return Alert.alert('Required', 'Task title is required.');
+    const due = form.due_date.trim();
+    if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || isNaN(new Date(`${due}T00:00:00`)))) {
+      return Alert.alert('Invalid date', 'Use the format YYYY-MM-DD, for example 2026-05-30.');
+    }
     setSaving(true);
     try {
-      await apiFetch('/tasks', {
-        method: 'POST',
-        body: JSON.stringify({
-          title:       form.title.trim(),
-          course:      form.course.trim() || null,
-          course_code: form.course_code.trim() || null,
-          task_type:   form.task_type,
-          priority:    form.priority,
-          due_date:    form.due_date.trim() || null,
-        }),
-      });
+      const body = {
+        title:       form.title.trim(),
+        course:      form.course.trim() || null,
+        course_code: form.course_code.trim() || null,
+        task_type:   form.task_type,
+        priority:    form.priority,
+        due_date:    due || null,
+      };
+      if (editing) {
+        // The update replaces every field, so send the existing notes back unchanged.
+        await apiFetch(`/tasks/${editing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...body, notes: editing.notes || null }),
+        });
+      } else {
+        await apiFetch('/tasks', { method: 'POST', body: JSON.stringify(body) });
+      }
       setShowModal(false);
-      setForm({ title: '', course: '', course_code: '', task_type: 'assignment', priority: 'Med', due_date: '' });
+      setEditing(null);
+      setForm(EMPTY_FORM);
       load();
     } catch (e) { Alert.alert('Error', e.message); }
     finally { setSaving(false); }
@@ -318,6 +362,7 @@ export default function TasksScreen() {
               return (
                 <TouchableOpacity
                   key={t.id} style={styles.taskCard}
+                  onPress={() => openEdit(t)}
                   onLongPress={() => handleDelete(t.id, t.source)} activeOpacity={0.8}
                 >
                   <TouchableOpacity
@@ -367,7 +412,7 @@ export default function TasksScreen() {
 
       {/* FAB */}
       {view === 'tasks' && (
-        <TouchableOpacity style={styles.fab} onPress={() => setShowModal(true)} activeOpacity={0.85}>
+        <TouchableOpacity style={styles.fab} onPress={openCreate} activeOpacity={0.85}>
           <Ionicons name="add" size={28} color="white" />
         </TouchableOpacity>
       )}
@@ -377,11 +422,16 @@ export default function TasksScreen() {
         <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>New Task</Text>
+              <Text style={styles.modalTitle}>{editing ? 'Edit Task' : 'New Task'}</Text>
               <TouchableOpacity onPress={() => setShowModal(false)}><Ionicons name="close" size={22} color={Colors.muted} /></TouchableOpacity>
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
+              {editing?.source === 'moodle' && (
+                <Text style={styles.editNote}>
+                  Synced from your student portal, so the next portal sync may overwrite your changes.
+                </Text>
+              )}
               <View style={styles.mField}>
                 <Text style={styles.mLabel}>Task Title *</Text>
                 <TextInput style={styles.mInput} placeholder="e.g. Assignment 2 – Dynamic Programming"
@@ -438,9 +488,17 @@ export default function TasksScreen() {
                 </View>
               </View>
 
-              <TouchableOpacity style={[styles.saveBtn, saving && { opacity: 0.6 }]} onPress={handleCreate} disabled={saving}>
-                {saving ? <ActivityIndicator color="white" /> : <Text style={styles.saveBtnText}>Add Task</Text>}
+              <TouchableOpacity style={[styles.saveBtn, saving && { opacity: 0.6 }]} onPress={handleSave} disabled={saving}>
+                {saving ? <ActivityIndicator color="white" /> : <Text style={styles.saveBtnText}>{editing ? 'Save Changes' : 'Add Task'}</Text>}
               </TouchableOpacity>
+              {editing && (
+                <TouchableOpacity
+                  style={styles.deleteBtn} activeOpacity={0.7}
+                  onPress={() => { setShowModal(false); handleDelete(editing.id, editing.source); }}
+                >
+                  <Text style={styles.deleteBtnText}>Delete Task</Text>
+                </TouchableOpacity>
+              )}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -590,4 +648,10 @@ const styles = StyleSheet.create({
 
   saveBtn:     { backgroundColor: Colors.accent, borderRadius: 14, height: 52, alignItems: 'center', justifyContent: 'center', marginTop: 4, marginBottom: 8 },
   saveBtnText: { color: 'white', fontSize: 16, fontWeight: '800' },
+  deleteBtn:     { alignItems: 'center', paddingVertical: 12, marginBottom: 8 },
+  deleteBtnText: { color: Colors.accent3, fontSize: 14, fontWeight: '700' },
+  editNote: {
+    fontSize: 12, color: Colors.warn, backgroundColor: `${Colors.warn}14`,
+    borderRadius: 10, padding: 10, marginBottom: 14, lineHeight: 17,
+  },
 });

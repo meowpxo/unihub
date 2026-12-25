@@ -46,6 +46,7 @@ export default function CalendarOverview() {
   const [cursor, setCursor]     = useState({ year: now.getFullYear(), month: now.getMonth() });
   const [selected, setSelected] = useState(today);
   const [items, setItems]       = useState([]);
+  const [clashes, setClashes]   = useState([]);   // days with 2+ deadlines
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState(null);
   const [hidden, setHidden]     = useState({});
@@ -58,9 +59,9 @@ export default function CalendarOverview() {
     setLoading(true); setError(null);
     try {
       const data = await apiFetch(`/schedule/calendar?from=${cells[0].date}&to=${cells[41].date}`);
-      if (request === latest.current) setItems(data.items || []);
+      if (request === latest.current) { setItems(data.items || []); setClashes(data.clashes || []); }
     } catch (e) {
-      if (request === latest.current) { setItems([]); setError(e.message); }
+      if (request === latest.current) { setItems([]); setClashes([]); setError(e.message); }
     } finally {
       if (request === latest.current) setLoading(false);
     }
@@ -87,6 +88,8 @@ export default function CalendarOverview() {
   }
 
   const agenda = [...(byDate[selected] || [])].sort(byTime);
+  const clashSet = new Set(clashes);
+  const selectedDeadlines = (byDate[selected] || []).filter(i => i.category !== 'class' && !i.done).length;
   const [y, m, d] = selected.split('-').map(Number);
   const agendaTitle = new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -144,7 +147,10 @@ export default function CalendarOverview() {
                   }
                 }}
               >
-                <View style={[styles.dayCircle, isToday && styles.dayToday, isSelected && styles.daySelected]}>
+                <View style={[
+                  styles.dayCircle, isToday && styles.dayToday,
+                  clashSet.has(c.date) && styles.dayClash, isSelected && styles.daySelected,
+                ]}>
                   <Text style={[
                     styles.dayNum, !c.inMonth && styles.dayOut,
                     isToday && { color: Colors.accent, fontWeight: '800' },
@@ -162,6 +168,14 @@ export default function CalendarOverview() {
 
       {/* Selected day */}
       <Text style={styles.agendaTitle}>{agendaTitle}</Text>
+      {!loading && clashSet.has(selected) && (
+        <View style={styles.clashBox}>
+          <Ionicons name="warning" size={16} color={Colors.accent3} />
+          <Text style={styles.clashText}>
+            Clash: {selectedDeadlines} deadlines on this day. Try finishing one of them earlier.
+          </Text>
+        </View>
+      )}
       {loading ? (
         <ActivityIndicator color={Colors.accent} style={{ marginVertical: 24 }} />
       ) : error ? (
@@ -218,6 +232,13 @@ const styles = StyleSheet.create({
   cell: { width: `${100 / 7}%`, height: 50, alignItems: 'center', paddingTop: 3 },
   dayCircle: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   dayToday: { borderWidth: 1.5, borderColor: Colors.accent },
+  dayClash: { borderWidth: 2, borderColor: Colors.accent3, backgroundColor: `${Colors.accent3}12` },
+  clashBox: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10,
+    backgroundColor: `${Colors.accent3}12`, borderWidth: 1, borderColor: `${Colors.accent3}40`,
+    borderRadius: 12, padding: 10,
+  },
+  clashText: { flex: 1, color: Colors.accent3, fontSize: 12.5, fontWeight: '600' },
   daySelected: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   dayNum: { fontSize: 13.5, color: Colors.text },
   dayOut: { color: `${Colors.muted}70` },

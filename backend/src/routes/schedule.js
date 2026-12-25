@@ -11,5 +11,6 @@ router.post('/timetable/bulk',    schedCtrl.bulkAddTimetableSlots);
 router.delete('/timetable/:id',   schedCtrl.deleteTimetableSlot);
 router.get('/events',          schedCtrl.getSavedEvents);
 router.get('/clash',           schedCtrl.getClash);
+router.get('/calendar',        schedCtrl.getCalendar);
 
 module.exports = router;
