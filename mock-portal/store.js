@@ -147,4 +147,4 @@ function studentsEnrolledIn(code) {
 
 load();
 
-module.exports = { authenticate, create, byUsername, publicProfile, count, hashPw, verifyPw, setPassword, startNextSemester };
+module.exports = { authenticate, create, byUsername, publicProfile, count, hashPw, verifyPw, setPassword, startNextSemester, studentsEnrolledIn };
